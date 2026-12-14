@@ -78,15 +78,17 @@ function defaultKeyName() {
 }
 
 async function cmdSend(email) {
-  // send always returns 200 {"ok":true} (anti-enumeration); non-200 = bad input/network
-  const { status } = await post(`${apiUrl()}/v1/auth/email-otp/send`, { email });
+  // send returns 200 {"ok":true} for any eligible address (no enumeration);
+  // a 400 carries the reason (e.g. sign-up with a "+" address).
+  const { status, body } = await post(`${apiUrl()}/v1/auth/email-otp/send`, { email });
   if (status === 200) {
     emit({ event: 'otp_sent', email,
            note: '6-digit code emailed if the address is eligible; expires in 10 '
                  + 'minutes, resend allowed after 60 seconds' });
   }
+  const reason = body && typeof body === 'object' && body.error ? body.error : '';
   emit({ event: 'error', stage: 'send', email,
-         message: 'could not request code (check email format / connectivity)' }, 1);
+         message: reason || 'could not request code (check email format / connectivity)' }, 1);
 }
 
 async function cmdVerify(email, code, name) {

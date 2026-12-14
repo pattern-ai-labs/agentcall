@@ -3,6 +3,28 @@
 Notable changes to the AgentCall `join-meeting` skill. The version is tracked in
 `.claude-plugin/plugin.json`.
 
+## [1.1.26] - 2026-12-15
+
+### Changed
+- **Realtime is the default voice strategy** (all four bridges and `join.py` / `join.js`). For
+  listen-only or note-taking calls use `--voice-strategy direct`. Without `--voice-strategy`, a
+  direct TTS voice such as `--voice af_heart` keeps `direct`, so saved setups still work.
+
+### Added
+- **Zoom connect:** `zoom.py` / `zoom.js` (`connect`, `list`, `default <id>`, `disconnect <id>`).
+  Connect your Zoom account once and the bot joins Zoom meetings on your behalf — you need to be in
+  the meeting, signed in to that Zoom account; if you leave, the bot leaves too (after 5 minutes).
+- **Zoom options** (bridges + `join`): `--zoom-join auto|obf|browser` (`browser` when you won't
+  attend) and `--zoom-connections` (up to 3 connected people who will attend).
+- **Events:** `call.bot_ready` says `zoom_join_method` and `zoom_name`; `call.zoom_rejoining` /
+  `call.zoom_rejoined`; `call.ended` carries `error_code` and a readable `message` when a join fails
+  or the bot is removed for a specific reason.
+
+### Fixed
+- `join.py` no longer crashes on Windows right after creating the call (signal handlers; #35 — thanks to its
+  contributor).
+- `register.py` / `register.js` show the server's reason when a sign-up is refused.
+
 ## [1.1.25] - 2026-11-12
 
 ### Added

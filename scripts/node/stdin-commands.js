@@ -85,6 +85,36 @@ export const REALTIME_REFUSED_MSG = 'Not available in realtime. Use inject.natur
 export const REALTIME_VOICES = ['female.breezy', 'female.firm', 'female.bright', 'male.upbeat', 'male.firm', 'male.calm'];
 export const REALTIME_DEFAULT_VOICE = 'female.breezy';
 export const INTERRUPTION_WINDOW_MS = 500;
+
+// No --voice-strategy given: realtime, unless --voice names a direct (TTS) voice.
+export function defaultStrategy(voice) {
+  return voice && !REALTIME_VOICES.includes(voice) ? 'direct' : 'realtime';
+}
+
+// The call's "zoom" block from --zoom-join / --zoom-connections (null = backend default:
+// auto with the account's default connection). Zoom links only; the backend ignores it elsewhere.
+export function zoomOptions(join, connections) {
+  const ids = (connections || '').split(',').map(c => c.trim()).filter(Boolean);
+  const method = join || 'auto';
+  if (method === 'auto' && ids.length === 0) return null;
+  const zoom = { join_method: method };
+  if (ids.length) zoom.connection_ids = ids;
+  return zoom;
+}
+
+// call.bot_ready for the agent; on Zoom also how it joined and for whom.
+export function botReadyEvent(event, callId) {
+  const out = { event: 'call.bot_ready', call_id: callId };
+  for (const k of ['zoom_join_method', 'zoom_name']) if (event[k]) out[k] = event[k];
+  return out;
+}
+
+// call.ended for the agent; error_code + message say why when the meeting provider ended it.
+export function callEndedEvent(event) {
+  const out = { event: 'call.ended', reason: event.reason || 'unknown' };
+  for (const k of ['error_code', 'message']) if (event[k]) out[k] = event[k];
+  return out;
+}
 export const REALTIME_DEGRADED_HINT = "The bot's voice is unavailable; it will not answer on its own. Use "
   + 'send_chat and wait for call.recovered, or leave and rejoin with --voice-strategy direct.';
 export const LEAVE_REQUEST_HINT = 'The bot said goodbye. Send {"command": "leave"} if the meeting is done for you.';

@@ -559,7 +559,8 @@ class APIClient:
     async def create_call(self, meet_url: str, bot_name: str,
                           max_duration: int = 0, alone_timeout: int = 0,
                           silence_timeout: int = 0, collaborative: dict = None,
-                          realtime: dict = None, reservation_id: str = "") -> dict:
+                          realtime: dict = None, reservation_id: str = "",
+                          zoom: dict = None) -> dict:
         session = await self._get_session()
         params = {
             "meet_url": meet_url,
@@ -583,6 +584,8 @@ class APIClient:
             params["silence_timeout"] = silence_timeout
         if reservation_id:
             params["reservation_id"] = reservation_id
+        if zoom:
+            params["zoom"] = zoom
         async with session.post(f"{API_BASE}/v1/calls", json=params) as resp:
             if resp.status != 201:
                 body = await resp.text()
@@ -895,7 +898,7 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                      max_duration: int = 0, alone_timeout: int = 0, silence_timeout: int = 0,
                      collaborative: dict = None, voice_events: bool = False,
                      realtime: dict = None, transcript_events: bool = False,
-                     reservation_id: str = ""):
+                     reservation_id: str = "", zoom: dict = None):
     """Main bridge loop. collaborative = the call's collaborative config
     (voice intelligence speaks for the bot), None for direct. realtime = the
     realtime config (a realtime voice model speaks; agent.request asks the
@@ -912,7 +915,8 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                                         silence_timeout=silence_timeout,
                                         collaborative=collaborative,
                                         realtime=realtime,
-                                        reservation_id=reservation_id)
+                                        reservation_id=reservation_id,
+                                        zoom=zoom)
     except Exception as e:
         emit({"event": "error", "message": str(e)})
         await client.close()
@@ -1037,8 +1041,18 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                     emit_err("Bot is in the waiting room — waiting to be admitted")
 
                 elif event_type == "call.bot_ready":
-                    emit({"event": "call.bot_ready", "call_id": call_id})
-                    emit_err("Bot joined the meeting")
+                    emit(bot_ready_event(event, call_id))
+                    emit_err("Bot joined the meeting" + (f" on behalf of {event['zoom_name']}" if event.get("zoom_name") else ""))
+
+                # ── Zoom: the person the bot joined for left; Zoom removed the bot ──
+                elif event_type == "call.zoom_rejoining":
+                    emit({"event": "call.zoom_rejoining", "call_id": call_id,
+                          "rejoin_until": event.get("rejoin_until", "")})
+                    emit_err("Zoom: the person the bot joined for left; the bot is out and rejoins when they are back (up to 5 minutes)")
+
+                elif event_type == "call.zoom_rejoined":
+                    emit({"event": "call.zoom_rejoined", "call_id": call_id, "zoom_name": event.get("zoom_name", "")})
+                    emit_err("Zoom: the bot is back in the meeting")
 
                 # ── Reservation (only with --reservation-id): claimed = fast start ──
                 elif event_type == "call.reservation":
@@ -1257,8 +1271,8 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                 # ── Call ended ──
                 elif event_type == "call.ended":
                     reason = event.get("reason", "unknown")
-                    emit({"event": "call.ended", "reason": reason})
-                    emit_err(f"Call ended: {reason}")
+                    emit(call_ended_event(event))
+                    emit_err(f"Call ended: {reason}" + (f" — {event['message']}" if event.get("message") else ""))
                     done.set()
                     break
 
@@ -1297,6 +1311,41 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
 INTERRUPTION_WINDOW_MS = 500
 
 
+def zoom_options(join: str, connections: str):
+    """The call's "zoom" block from --zoom-join / --zoom-connections (None = backend default:
+    auto with the account's default connection). Zoom links only; the backend ignores it elsewhere."""
+    ids = [c.strip() for c in connections.split(",") if c.strip()]
+    if join == "auto" and not ids:
+        return None
+    zoom = {"join_method": join}
+    if ids:
+        zoom["connection_ids"] = ids
+    return zoom
+
+
+def bot_ready_event(event: dict, call_id: str) -> dict:
+    """call.bot_ready for the agent; on Zoom also how it joined and for whom."""
+    out = {"event": "call.bot_ready", "call_id": call_id}
+    for k in ("zoom_join_method", "zoom_name"):
+        if event.get(k):
+            out[k] = event[k]
+    return out
+
+
+def call_ended_event(event: dict) -> dict:
+    """call.ended for the agent; error_code + message say why when the meeting provider ended it."""
+    out = {"event": "call.ended", "reason": event.get("reason", "unknown")}
+    for k in ("error_code", "message"):
+        if event.get(k):
+            out[k] = event[k]
+    return out
+
+
+def default_strategy(voice: str) -> str:
+    """No --voice-strategy given: realtime, unless --voice names a direct (TTS) voice."""
+    return "direct" if voice and voice not in REALTIME_VOICES else "realtime"
+
+
 def loud_frames(pct):
     """Loud 20 ms frames needed within the 500 ms window for --interruption-loudness pct."""
     window = INTERRUPTION_WINDOW_MS // 20
@@ -1326,10 +1375,11 @@ Protocol:
         help="Voice. Direct: TTS voice ID (default: af_heart). Collaborative: "
              "voice.heart (default), voice.bella, voice.echo, voice.eric. Realtime: a realtime "
              "female.breezy (default), female.firm, female.bright, male.upbeat, male.firm, male.calm.")
-    parser.add_argument("--voice-strategy", default="direct", choices=["direct", "collaborative", "realtime"],
-        help="direct (default): the agent speaks with tts.speak. collaborative: voice "
-             "intelligence speaks; the agent uses inject.* / trigger.speak / voice.context_update. "
-             "realtime: a realtime voice answers on its own and asks the agent (agent.request) when needed.")
+    parser.add_argument("--voice-strategy", default=None, choices=["direct", "collaborative", "realtime"],
+        help="realtime (default): a realtime voice answers on its own and asks the agent (agent.request) "
+             "when needed. direct: the agent speaks with tts.speak (use it for listen-only / note-taking "
+             "calls). collaborative: voice intelligence speaks; the agent uses inject.* / trigger.speak / "
+             "voice.context_update. Without this option a direct TTS --voice (e.g. af_heart) keeps direct.")
     parser.add_argument("--trigger-words", default="",
         help="Collaborative / realtime: comma-separated names the bot answers to besides --name (e.g. \"juno,zuno\").")
     parser.add_argument("--context", default="",
@@ -1378,7 +1428,19 @@ Protocol:
         help="Start on a reserved bot (res_..., booked with reserve.py; Pro/Enterprise) for a "
              "fast join. Mode must match the reservation (audio). The bot always starts; "
              "a call.reservation event says if the reserved bot was used (claimed).")
+    parser.add_argument("--zoom-join", default="auto", choices=["auto", "obf", "browser"],
+        help="Zoom only: auto (default) joins on behalf of a connected Zoom user who is in the meeting "
+             "(see zoom.py), else falls back to a browser join; browser = the user won't attend (skips "
+             "waiting for them); obf = only on behalf of a connected user.")
+    parser.add_argument("--zoom-connections", default="",
+        help="Zoom only: comma-separated connection ids (zoom.py list) of up to 3 connected people who "
+             "will attend. Default: your default connection.")
     args = parser.parse_args()
+    if args.voice_strategy is None:
+        args.voice_strategy = default_strategy(args.voice)
+        if args.voice_strategy == "direct":
+            emit_err(f"--voice {args.voice} is a direct voice: using --voice-strategy direct")
+    zoom = zoom_options(args.zoom_join, args.zoom_connections)
 
     collaborative = None
     realtime = None
@@ -1437,6 +1499,7 @@ Protocol:
         realtime=realtime,
         transcript_events=args.transcript_events,
         reservation_id=args.reservation_id,
+        zoom=zoom,
     ))
 
 

@@ -70,6 +70,7 @@ import {
   voiceCommandPayload, backendReply, collaborativeConfig,
   REALTIME_DEGRADED_HINT, LEAVE_REQUEST_HINT, realtimeConfig,
   REALTIME_REFUSED, REALTIME_REFUSED_MSG,
+  defaultStrategy, zoomOptions, botReadyEvent, callEndedEvent,
 } from './stdin-commands.js';
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -198,7 +199,9 @@ function parseArgs() {
     maxDuration: 0,
     aloneTimeout: 0,
     silenceTimeout: 0,
-    voiceStrategy: 'direct',
+    voiceStrategy: '',
+    zoomJoin: 'auto',
+    zoomConnections: '',
     triggerWords: '',
     context: '',
     bargeInPrevention: 'on',
@@ -235,6 +238,8 @@ function parseArgs() {
     else if (a === '--interruption-loudness') opts.interruptionLoudness = args[++i];
     else if (a === '--transcript-events') opts.transcriptEvents = true;
     else if (a === '--reservation-id') opts.reservationID = args[++i];
+    else if (a === '--zoom-join') opts.zoomJoin = args[++i];
+    else if (a === '--zoom-connections') opts.zoomConnections = args[++i];
   }
 
   if (!opts.meetURL) {
@@ -245,9 +250,20 @@ function parseArgs() {
       + '                 [--audience auto|one-on-one|team] [--search on|off] [--languages "Malayalam,English"]\n'
       + '                 [--interruption-loudness 55]\n'
       + '                 [--transcript-events] [--voice-events]\n'
-      + '  Reserved bot:  --reservation-id res_... (booked with reserve.js, mode webpage-av-screenshare; fast join)');
+      + '  Reserved bot:  --reservation-id res_... (booked with reserve.js, mode webpage-av-screenshare; fast join)\n'
+      + '  Zoom:          --zoom-join auto|obf|browser [--zoom-connections zc_...,zc_...] (see zoom.js)\n'
+      + '  Default strategy: realtime (direct for listen-only / note-taking; a direct --voice keeps direct)');
     process.exit(1);
   }
+  if (!opts.voiceStrategy) {
+    opts.voiceStrategy = defaultStrategy(opts.voice);
+    if (opts.voiceStrategy === 'direct') console.error(`--voice ${opts.voice} is a direct voice: using --voice-strategy direct`);
+  }
+  if (!['auto', 'obf', 'browser'].includes(opts.zoomJoin)) {
+    console.error('--zoom-join must be auto, obf or browser');
+    process.exit(1);
+  }
+  opts.zoom = zoomOptions(opts.zoomJoin, opts.zoomConnections);
   if (!['direct', 'collaborative', 'realtime'].includes(opts.voiceStrategy)) {
     console.error('--voice-strategy must be direct, collaborative or realtime');
     process.exit(1);
@@ -952,6 +968,7 @@ async function main() {
     if (opts.aloneTimeout > 0) params.alone_timeout = opts.aloneTimeout * 1000;
     if (opts.silenceTimeout > 0) params.silence_timeout = opts.silenceTimeout * 1000;
     if (opts.reservationID) params.reservation_id = opts.reservationID;
+    if (opts.zoom) params.zoom = opts.zoom;
     call = await apiCall('POST', '/v1/calls', params);
   } catch (e) {
     emit({ event: 'error', message: e.message });
@@ -1346,8 +1363,15 @@ async function main() {
         emit({ event: 'call.bot_waiting_room', call_id: callId });
         emitErr('Bot is in the waiting room — waiting to be admitted');
       } else if (eventType === 'call.bot_ready') {
-        emit({ event: 'call.bot_ready', call_id: callId });
-        emitErr('Bot joined the meeting');
+        emit(botReadyEvent(event, callId));
+        emitErr('Bot joined the meeting' + (event.zoom_name ? ` on behalf of ${event.zoom_name}` : ''));
+      } else if (eventType === 'call.zoom_rejoining') {
+        // Zoom: the person the bot joined for left; Zoom removed the bot.
+        emit({ event: 'call.zoom_rejoining', call_id: callId, rejoin_until: event.rejoin_until || '' });
+        emitErr('Zoom: the person the bot joined for left; the bot is out and rejoins when they are back (up to 5 minutes)');
+      } else if (eventType === 'call.zoom_rejoined') {
+        emit({ event: 'call.zoom_rejoined', call_id: callId, zoom_name: event.zoom_name || '' });
+        emitErr('Zoom: the bot is back in the meeting');
       } else if (eventType === 'call.reservation') {
         // Only with --reservation-id: claimed = fast reserved start, else a normal start.
         emit({ event: 'call.reservation', call_id: callId, reservation_id: event.reservation_id || '', result: event.result || '' });
@@ -1513,8 +1537,8 @@ async function main() {
         emitErr(`Warning: credits low — estimated ${event.estimated_minutes_remaining || 0} minutes remaining`);
       } else if (eventType === 'call.ended') {
         const reason = event.reason || 'unknown';
-        emit({ event: 'call.ended', reason });
-        emitErr(`Call ended: ${reason}`);
+        emit(callEndedEvent(event));
+        emitErr(`Call ended: ${reason}` + (event.message ? ` — ${event.message}` : ''));
         done = true;
         cleanup();
       }
