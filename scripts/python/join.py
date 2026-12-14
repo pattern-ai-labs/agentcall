@@ -37,8 +37,9 @@ def parse_args():
     parser.add_argument("meet_url", help="Meeting URL (Google Meet, Teams, Zoom)")
     parser.add_argument("--mode", default="audio",
                         choices=["audio", "webpage-audio", "webpage-av", "webpage-av-screenshare"])
-    parser.add_argument("--voice-strategy", default="direct",
-                        choices=["collaborative", "direct", "realtime"])
+    parser.add_argument("--voice-strategy", default="realtime",
+                        choices=["collaborative", "direct", "realtime"],
+                        help="realtime (default); direct for listen-only / note-taking calls")
     parser.add_argument("--bot-name", default="Agent")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--screenshare-port", type=int, default=3001)
@@ -54,6 +55,10 @@ def parse_args():
                         help="Realtime: who the bot answers (default auto)")
     parser.add_argument("--reservation-id", default="",
                         help="Start on a reserved bot (res_..., see reserve.py); mode must match")
+    parser.add_argument("--zoom-join", default="auto", choices=["auto", "obf", "browser"],
+                        help="Zoom only: auto (default); browser if the user won't attend; obf = on behalf of a connected user only")
+    parser.add_argument("--zoom-connections", default="",
+                        help="Zoom only: comma-separated connection ids (zoom.py list), up to 3 people who will attend")
     parser.add_argument("--api-url", default="https://api.agentcall.dev")
     return parser.parse_args()
 
@@ -111,6 +116,12 @@ async def main():
 
         if args.reservation_id:
             create_params["reservation_id"] = args.reservation_id
+
+        zoom_ids = [c.strip() for c in args.zoom_connections.split(",") if c.strip()]
+        if args.zoom_join != "auto" or zoom_ids:
+            create_params["zoom"] = {"join_method": args.zoom_join}
+            if zoom_ids:
+                create_params["zoom"]["connection_ids"] = zoom_ids
 
         if args.voice_strategy == "collaborative":
             trigger_words = [w.strip() for w in args.trigger_words.split(",") if w.strip()]

@@ -114,8 +114,8 @@ Save the choice to `~/.agentcall/config.json`:
 {
   "api_key": "ak_ac_xxxxx",
   "default_mode": "webpage-av-screenshare",
-  "default_voice_strategy": "direct",
-  "default_voice": "af_heart",
+  "default_voice_strategy": "realtime",
+  "default_voice": "female.breezy",
   "default_bot_name": "Juno"
 }
 ```
@@ -136,8 +136,9 @@ Save the choice to `~/.agentcall/config.json`:
 ./scripts/run.sh <meet-url> [options]
 ```
 
-**Meetings with people — recommended: realtime.** The bot talks by itself and hands you the work
-it can't do (see Pattern 6 and the [Realtime Mode Guide](references/guides/realtime-mode.md)):
+**Meetings with people — realtime (the default).** The bot talks by itself and hands you the work
+it can't do (see Pattern 6 and the [Realtime Mode Guide](references/guides/realtime-mode.md)).
+**For listen-only or note-taking calls, use `--voice-strategy direct`.**
 
 ```bash
 python scripts/python/bridge.py "<meet-url>" --name "Juno" --voice-strategy realtime \
@@ -150,7 +151,7 @@ python scripts/python/bridge.py "<meet-url>" --name "Juno" --voice-strategy real
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--mode` | `audio` | `audio` (voice only, simplest), `webpage-audio` (audio from webpage), `webpage-av` (visual avatar), `webpage-av-screenshare` (avatar + screenshare). See Modes Explained below. |
-| `--voice-strategy` | `direct` | `collaborative`, `direct`, `realtime` (see Voice Strategies Explained) |
+| `--voice-strategy` | `realtime` | `realtime`, `direct` (listen-only / note-taking, or you speak with `tts.speak`), `collaborative` (see Voice Strategies Explained). Without this option a direct TTS `--voice` such as `af_heart` keeps `direct` |
 | `--bot-name` | `Agent` | Display name in the meeting participant list |
 | `--port` | `3000` | Local port for webpage modes (your UI server) |
 | `--screenshare-port` | `3001` | Local port for screenshare content |
@@ -168,7 +169,28 @@ python scripts/python/bridge.py "<meet-url>" --name "Juno" --voice-strategy real
 | `--alone-timeout` | 120 | Leave if alone for N seconds. |
 | `--silence-timeout` | 300 | Leave if silent for N seconds. |
 | `--reservation-id` | | Start on a reserved bot (`res_...`, Pro/Enterprise) for a fast join — see "Fast join" under Events. Also on all four bridges. |
+| `--zoom-join` | `auto` | Zoom only: `auto` joins on behalf of a connected Zoom user who is in the meeting, else falls back to a browser join; `browser` = the user won't attend; `obf` = on behalf of a connected user only. See Zoom Meetings |
+| `--zoom-connections` | default connection | Zoom only: comma-separated connection ids (`zoom.py list`) of up to 3 connected people who will attend |
 | `--api-url` | `https://api.agentcall.dev` | Override API URL for development |
+
+## Zoom Meetings
+
+Zoom lets a bot in reliably when it joins **on behalf of a connected person who is in the meeting**,
+signed in to the Zoom account they connected. If that person leaves, the bot leaves too (it waits
+5 minutes for them to come back). Without a connected account the bot uses an automated browser
+join, which is less reliable and can be blocked by the meeting's settings.
+
+- **Connect once:** `python scripts/python/zoom.py connect` (Node: `node scripts/node/zoom.js connect`)
+  prints a link. Show it to the user with the `say_to_user` text: open it within 10 minutes (it works
+  once) and approve on Zoom. Zoom shows the app as "FirstCall", our meeting partner. Users can also
+  connect at https://app.agentcall.dev/zoom. Manage with `zoom.py list`, `default <id>`, `disconnect <id>`.
+- **Every Zoom call** then joins on behalf of the user's default connection — no option needed.
+- **If the user won't attend**, add `--zoom-join browser` (otherwise the bot waits for them first).
+- **If someone other than the default person will attend**, pass their id: `--zoom-connections zc_...`
+  (up to 3, only people who will be in the meeting).
+- Events: `call.bot_ready` says `zoom_join_method` and `zoom_name` (who it joined for);
+  `call.zoom_rejoining` / `call.zoom_rejoined` when that person leaves and comes back (speech waits
+  meanwhile); `call.ended` carries `error_code` + `message` if the join failed — tell the user the message.
 
 ## Bot Naming
 
@@ -643,7 +665,11 @@ Each line is a JSON object.
 {"event": "call.bot_joining_meeting", "call_id": "call-xxx", "detail": "initializing"}
 {"event": "call.bot_waiting_room", "call_id": "call-xxx"}
 {"event": "call.bot_ready", "call_id": "call-xxx"}
+{"event": "call.bot_ready", "call_id": "call-xxx", "zoom_join_method": "obf", "zoom_name": "Alex Kim"}
+{"event": "call.zoom_rejoining", "call_id": "call-xxx", "rejoin_until": "2026-12-14T15:37:32Z"}
+{"event": "call.zoom_rejoined", "call_id": "call-xxx", "zoom_name": "Alex Kim"}
 {"event": "call.ended", "call_id": "call-xxx", "reason": "meeting_ended", "duration_minutes": 45}
+{"event": "call.ended", "reason": "blocked", "error_code": "zoom_obf_user_left", "message": "Everyone the agent joined for left the Zoom meeting and did not return within 5 minutes."}
 {"event": "call.state", "call_id": "call-xxx", "status": "bot_ready", "mode": "audio", "voice_strategy": "collaborative", "voice": "connected", "created_at": "..."}
 {"event": "call.transcript_ready", "call_id": "call-xxx", "transcript_url": "...", "expires_at": "..."}
 {"event": "call.max_duration_warning", "call_id": "call-xxx", "minutes_remaining": 5}
@@ -651,6 +677,10 @@ Each line is a JSON object.
 {"event": "call.degraded", "reason": "voice_disconnected"}
 {"event": "call.recovered", "reason": "voice_reconnected"}
 ```
+
+`call.ended` gives the meeting provider's `reason` (see End Reasons in `references/api.md`); when a
+join failed or the bot was removed for a specific reason it also has `error_code` and a readable
+`message` — tell the user the message (e.g. connect Zoom, or a wrong meeting link).
 
 `call.bot_joining` means AgentCall has requested the bot — the meeting infrastructure is spinning up. `call.bot_joining_meeting` means the bot is actively entering the meeting (launching browser, navigating to URL, initializing audio). The `detail` field shows the sub-step: `starting` → `joining` → `initializing`. These fire in rapid succession — no action needed, just progress indicators.
 
@@ -1095,7 +1125,7 @@ In collaborative mode:
 - Everything else (chat, mic, screenshot, screenshare, webpage, `set_state`, `tasks.set`, leave) works as in direct.
 - In direct mode the voice commands are rejected with "needs --voice-strategy collaborative or realtime".
 
-**Realtime voice strategy** (all four bridges): add `--voice-strategy realtime`. The bot's own
+**Realtime voice strategy** (all four bridges; the default since 1.1.26 — `--voice-strategy realtime`). The bot's own
 voice answers by itself and asks you with `agent.request` when it needs you; flags
 `--trigger-words`, `--context`, `--audience auto|one-on-one|team`, `--voice`, `--search on|off`,
 `--languages`, `--interruption-loudness`, `--transcript-events`, `--voice-events`. Details: [Realtime Mode Guide](references/guides/realtime-mode.md).

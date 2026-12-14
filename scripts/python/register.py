@@ -63,15 +63,16 @@ def emit(obj, code=0):
 
 
 def cmd_send(email):
-    # The send endpoint always returns 200 {"ok":true} to prevent enumeration,
-    # so a non-200 means malformed input / connectivity — surface only that.
-    status, _ = _post(f"{api_url()}/v1/auth/email-otp/send", {"email": email})
+    # The send endpoint returns 200 {"ok":true} for any eligible address (no
+    # enumeration); a 400 carries the reason (e.g. sign-up with a "+" address).
+    status, body = _post(f"{api_url()}/v1/auth/email-otp/send", {"email": email})
     if status == 200:
         emit({"event": "otp_sent", "email": email,
               "note": "6-digit code emailed if the address is eligible; expires in "
                       "10 minutes, resend allowed after 60 seconds"})
+    reason = body.get("error", "") if isinstance(body, dict) else ""
     emit({"event": "error", "stage": "send", "email": email,
-          "message": "could not request code (check email format / connectivity)"}, 1)
+          "message": reason or "could not request code (check email format / connectivity)"}, 1)
 
 
 def cmd_verify(email, code, name):

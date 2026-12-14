@@ -95,6 +95,14 @@ Set `AGENTCALL_API_KEY=ak_ac_xxx...` in your environment.
 - Optional request field `"reservation_id": "res_..."` — start on a reserved bot (fast start, see
   [Reservations](#reservations)). 400 if the id isn't yours or the call's `mode` differs from the
   reservation's. The bot always starts; the `call.reservation` event says whether a reserved bot was used.
+- Optional request field `"zoom": {"join_method": "auto" | "obf" | "browser", "connection_ids": ["zc_..."]}`
+  — Zoom links only (ignored for Meet / Teams), see [Zoom Connect](#zoom-connect). Without it a Zoom call
+  joins with `auto` on behalf of your **default** connection (none = automated browser join).
+  `browser` = the user won't attend; `obf` = only on behalf of a connected user (400 if you have none).
+  `connection_ids`: up to 3 of your own active connections, only people who will be in the meeting
+  (400 otherwise).
+- Optional request field `"waiting_room_timeout"` (ms, 30000–600000) — how long the bot may take to get
+  in (waiting room; on Zoom the whole join). Zoom calls default to 600000.
 
 ### GET /v1/calls — List Active Calls
 
@@ -186,6 +194,25 @@ Available during and after the call for `transcript_retention_hours`.
   {"id": "bf_emma", "name": "Emma", "language": "en-gb", "gender": "female"}
 ]}
 ```
+
+---
+
+## Zoom Connect
+
+Zoom lets a bot in reliably when it joins **on behalf of a connected person who is in the meeting**,
+signed in to the Zoom account they connected (if they leave, the bot leaves too after 5 minutes). Users
+connect once; we never see their Zoom login. Zoom shows the app as "FirstCall", our meeting partner.
+All endpoints take `Authorization: Bearer <api key>` (or a dashboard login). The skill's `zoom.py` /
+`zoom.js` wrap them.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /v1/zoom/connect` | `201 {"url": "https://api.agentcall.dev/v1/zoom/connect/<token>", "expires_at": "...", "note": "..."}` — a link for the user: open within **10 minutes**, works **once**, approve on Zoom, lands on a "Zoom connected as …" page |
+| `GET /v1/zoom/connections` | `{"connections": [{"connection_id": "zc_...", "zoom_name": "Alex Kim", "is_default": true, "status": "active", "created_at": "..."}]}` — active first; revoked ones keep `revoked_reason` (`deleted`, `zoom_deauthorized`, `refresh_failed`) |
+| `PUT /v1/zoom/connections/{id}/default` | make it the default (used when a call names no connection); returns the list |
+| `DELETE /v1/zoom/connections/{id}` | disconnect (also removes the app's access in Zoom); returns the list. 404 if it isn't yours / already gone |
+
+The first connection becomes the default; if the default is disconnected, the next oldest one takes over.
 
 ---
 
@@ -287,9 +314,11 @@ On connect, receives `call.state` snapshot with current status.
 | `call.bot_joining` | Bot entering meeting | `call_id` |
 | `call.bot_joining_meeting` | Bot actively joining (sub-steps) | `call_id`, `detail`: `starting`/`joining`/`initializing` |
 | `call.bot_waiting_room` | Bot in waiting room | `call_id` |
-| `call.bot_ready` | Bot active in meeting | `call_id` |
+| `call.bot_ready` | Bot active in meeting | `call_id`; Zoom also `zoom_join_method` (`obf` = on behalf of a connected user, `zak`, `browser`, `sdk`), `zoom_connection_id`, `zoom_name` |
+| `call.zoom_rejoining` | Zoom: everyone the bot joined for left, so Zoom removed it; it rejoins when one is back | `call_id`, `rejoin_until` (5 minutes; queued speech waits) |
+| `call.zoom_rejoined` | Zoom: the bot is back in the meeting | `call_id`, `zoom_connection_id`, `zoom_name` |
 | `call.reservation` | Call created with `reservation_id` | `call_id`, `reservation_id`, `result`: `claimed` (fast start) / `not_ready` / `exhausted` / `expired` / `unavailable` (normal start) |
-| `call.ended` | Call finished | `call_id`, `reason`, `duration_minutes`, `cost`, `transcript_url`, `participants_summary` |
+| `call.ended` | Call finished | `call_id`, `reason` (see [End Reasons](#end-reasons)); when the meeting provider ended it for a specific reason also `error_code` + `message` |
 | `call.state` | State snapshot (on WS connect/reconnect) | `call_id`, `status`, `mode`, `bot_name`, `voice_strategy`, `created_at`; collaborative calls also `voice` (`starting`/`connected`/`reconnecting`/`unavailable`) |
 | `call.transcript_ready` | Transcript available for download | `call_id`, `entries`, `transcript_url`, `expires_at` |
 | `call.credits_low` | Credits approaching zero | `call_id` |
@@ -526,6 +555,21 @@ call.transcript_ready  (if transcription was enabled)
 | `max_duration` | Hit the max_duration limit |
 | `timeout_silence` | No audio for silence_timeout |
 | `timeout_alone` | Bot alone for alone_timeout |
+| `timeout_waiting_room` | Not admitted within waiting_room_timeout |
+
+`error_code` (with a readable `message`) gives the detail when there is one; treat unknown codes as a
+generic failure:
+
+| `error_code` | Meaning |
+|---|---|
+| `meeting_not_found` | Wrong or ended meeting link |
+| `zoom_obf_user_left` | Everyone the bot joined for left the Zoom meeting and did not return within 5 minutes |
+| `zoom_obf_user_not_in_meeting` | No connected Zoom user joined in time (`join_method: obf`) |
+| `zoom_obf_token_unavailable` | The Zoom connection is missing or expired — connect again |
+| `zoom_bot_blocked`, `zoom_sign_in_required` | The meeting blocks automated / not-signed-in participants — connect Zoom |
+| `zoom_captcha`, `zoom_obf_failed`, `zoom_join_*`, `zoom_prejoin_form_missing`, `zoom_sdk_join_failed` | The bot could not join the Zoom meeting |
+| `meet_name_input`, `meet_join_button`, `meet_join_not_confirmed` | The bot could not join the Google Meet call |
+| `teams_join_button`, `teams_join_not_confirmed`, `captcha_timeout`, `captcha_failed` | The bot could not join the Teams meeting |
 
 ---
 

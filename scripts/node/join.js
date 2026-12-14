@@ -15,7 +15,9 @@ function parseArgs() {
   const opts = {
     meetURL: '',
     mode: 'audio',
-    voiceStrategy: 'direct',
+    voiceStrategy: 'realtime',
+    zoomJoin: 'auto',
+    zoomConnections: '',
     botName: 'Agent',
     port: 3000,
     screensharePort: 3001,
@@ -49,11 +51,13 @@ function parseArgs() {
     else if (arg === '--voice') opts.voice = args[++i];
     else if (arg === '--audience') opts.audience = args[++i];
     else if (arg === '--reservation-id') opts.reservationID = args[++i];
+    else if (arg === '--zoom-join') opts.zoomJoin = args[++i];
+    else if (arg === '--zoom-connections') opts.zoomConnections = args[++i];
     else if (arg === '--api-url') opts.apiURL = args[++i];
   }
 
   if (!opts.meetURL) {
-    console.error('Usage: join.js <meet-url> [--mode audio] [--voice-strategy direct] ...');
+    console.error('Usage: join.js <meet-url> [--mode audio] [--voice-strategy realtime|direct|collaborative] [--zoom-join auto|obf|browser] [--zoom-connections zc_...] ...');
     process.exit(1);
   }
 
@@ -146,6 +150,11 @@ async function main() {
     }
     if (opts.template) params.ui_template = opts.template;
     if (opts.reservationID) params.reservation_id = opts.reservationID;
+    const zoomIds = opts.zoomConnections.split(',').map(c => c.trim()).filter(Boolean);
+    if (opts.zoomJoin !== 'auto' || zoomIds.length) {
+      params.zoom = { join_method: opts.zoomJoin };
+      if (zoomIds.length) params.zoom.connection_ids = zoomIds;
+    }
 
     if (opts.voiceStrategy === 'collaborative') {
       params.collaborative = {
