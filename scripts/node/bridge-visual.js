@@ -69,6 +69,7 @@ import {
   keepAlive, logRetry, openSocket, reconnectCall, retryDelay, sleepUnlessDone, socketAnswers,
 } from './reconnect.js';
 import {
+  chatFailed, SENT_CHATS_MAX,
   lineTime, stdinCommandName, VOICE_COMMANDS, DEGRADED_HINT,
   voiceCommandPayload, backendReply, collaborativeConfig,
   REALTIME_DEGRADED_HINT, LEAVE_REQUEST_HINT, realtimeConfig,
@@ -1065,10 +1066,9 @@ async function main() {
   // by sender == bot_name alone is wrong — it drops legit human chat from
   // participants who happen to share the bot's display name. We instead match
   // on (sender == bot AND text equals something we just sent), with pop-on-
-  // match so each outbound chat consumes exactly one echo. maxlen=5 is plenty:
-  // FirstCall echoes within ~2-3s; entries don't need to live longer.
-  const sentChats = []; // ring buffer, manually capped at 5
-  const SENT_CHATS_MAX = 5;
+  // match so each outbound chat consumes exactly one echo. The echo
+  // comes once the message is posted.
+  const sentChats = []; // ring buffer, manually capped at SENT_CHATS_MAX
 
   // sleep helper used by safeSend's retry backoff.
   function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
@@ -1335,7 +1335,9 @@ async function main() {
         sentChats.push(msgText);
         if (sentChats.length > SENT_CHATS_MAX) sentChats.shift();
       }
-      await safeSend({ type: 'meeting.send_chat', message: msgText });
+      const chat = { type: 'meeting.send_chat', message: msgText };
+      if (requestId) chat.request_id = requestId; // comes back in chat.failed
+      await safeSend(chat);
 
     } else if (command === 'raise_hand') {
       emitCommandAck(command, requestId);
@@ -1516,6 +1518,10 @@ async function main() {
         screenshareState.markStopped();  // unblock waiters from a failed start/stop
         emit({ event: 'screenshare.error', message: event.message || 'unknown' });
         emitErr(`Screenshare error: ${event.message || ''}`);
+      } else if (eventType === 'chat.failed') {
+        emit(chatFailed(event, sentChats)); // chat.sent is not forwarded
+      } else if (eventType === 'command.error' && event.command === 'meeting.send_chat') {
+        emit(backendReply({ ...event, command: 'send_chat' }));
       } else if (eventType === 'meeting.mic.result') {
         emitMicResult(event);
       } else if (eventType === 'screenshot.result') {

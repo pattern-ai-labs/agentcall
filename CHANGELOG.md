@@ -3,6 +3,21 @@
 Notable changes to the AgentCall `join-meeting` skill. The version is tracked in
 `.claude-plugin/plugin.json`.
 
+## [1.1.28] - 2026-12-16
+
+### Added
+- **`chat.failed`:** the agent is told when a chat message it sent was not posted, with a `reason`
+  (Google Meet for now). `send_chat` takes an optional `request_id` that comes back in it. Nothing
+  is sent when a message was posted.
+
+### Fixed
+- **Chat sent before the bot was connected** now gives a `command.error` in all four bridges. It
+  used to be dropped silently.
+- **The bot's own chat messages** no longer come back as `chat.received` when more than five were
+  waiting to be posted.
+- **Chat while the bot shares its screen on Google Meet** is delivered again, also when the bot
+  leaves right after sending (fixed on the AgentCall side, so older versions benefit too).
+
 ## [1.1.27] - 2026-12-16
 
 ### Added

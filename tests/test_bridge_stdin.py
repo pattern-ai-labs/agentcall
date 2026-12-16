@@ -75,7 +75,7 @@ def test_bridge_stdin_consumes_multiple_command_and_type_lines():
     assert {"type": "tts.speak", "text": "First", "voice": "af_heart", "speed": 1.0} in sent
     assert {"type": "tts.speak", "text": "Second", "voice": "bm_lewis", "speed": 1.0} in sent
     assert {"type": "meeting.mic", "action": "on"} in sent
-    assert {"type": "meeting.send_chat", "message": "shared in chat"} in sent
+    assert {"type": "meeting.send_chat", "message": "shared in chat", "request_id": "r4"} in sent
     assert {"type": "meeting.raise_hand"} in sent
     assert {"type": "screenshot.take", "request_id": "r6"} in sent
 

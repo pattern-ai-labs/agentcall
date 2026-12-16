@@ -55,6 +55,25 @@ export function backendReply(event) {
   return out;
 }
 
+// Posting a chat message can take up to a minute while the bot shares its screen,
+// so many can be waiting for their echo at once.
+export const SENT_CHATS_MAX = 100;
+const CHAT_NOT_CONFIRMED_HINT = "The message may have been posted. Don't resend it automatically.";
+
+// A send_chat message was not posted (or not confirmed): the event for the agent.
+// A message that was never posted is taken off sentChats: no echo will come.
+export function chatFailed(event, sentChats) {
+  const out = { event: 'chat.failed', message: event.message || '', reason: event.reason || 'unknown' };
+  if (event.request_id) out.request_id = event.request_id;
+  if (out.reason === 'not_confirmed') {
+    out.hint = CHAT_NOT_CONFIRMED_HINT;
+  } else {
+    const idx = sentChats.indexOf(out.message);
+    if (idx !== -1) sentChats.splice(idx, 1);
+  }
+  return out;
+}
+
 // Parse the collaborative launch flags into the call's `collaborative` config,
 // or null for direct. Returns { collaborative, voice, error }.
 export function collaborativeConfig(opts) {
