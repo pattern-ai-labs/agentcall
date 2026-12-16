@@ -158,3 +158,11 @@ export function realtimeConfig(opts) {
   realtime.vad_min_loud_frames = Math.max(1, Math.ceil((INTERRUPTION_WINDOW_MS / 20) * pct / 100));
   return { realtime, voice, error: '' };
 }
+
+// When a transcript line was spoken, in milliseconds (the backend sends up to nanoseconds);
+// '' if unknown.
+export function lineTime(timestamp) {
+  if (!timestamp || typeof timestamp !== 'string') return '';
+  const [seconds, fraction = ''] = timestamp.replace(/Z$/, '').split('.');
+  return `${seconds}.${(fraction + '000').slice(0, 3)}Z`;
+}

@@ -3,6 +3,22 @@
 Notable changes to the AgentCall `join-meeting` skill. The version is tracked in
 `.claude-plugin/plugin.json`.
 
+## [1.1.27] - 2026-12-16
+
+### Added
+- **Times in the transcript file:** in realtime, `user.message` and `voice.text` lines in the
+  `--output` file carry `timestamp`, the time the line was spoken (UTC).
+
+### Fixed
+- **Realtime transcript order:** a question now always comes before the bot's answer, also for short
+  answers (fixed on the AgentCall side, so older versions of the skill benefit too).
+- **Network drops no longer end the bridge.** When the internet goes away for a while, all four
+  bridges keep trying to reconnect until AgentCall says the call has ended. Before, a bridge could
+  quit after one second while the bot stayed in the meeting.
+- **Shared pages come back after a drop** (`bridge-visual.py`, `bridge-visual.js`): the tunnel to
+  your local pages is rebuilt, and if a local page was being screenshared it is shared again.
+  Links from `webpage.open` work again too; people who had one open need to refresh it.
+
 ## [1.1.26] - 2026-12-15
 
 ### Changed
