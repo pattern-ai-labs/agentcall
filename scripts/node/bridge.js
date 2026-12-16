@@ -56,8 +56,9 @@ import { join } from 'path';
 import { homedir } from 'os';
 import { createInterface } from 'readline';
 import WebSocket from 'ws';
+import { keepAlive, reconnectCall } from './reconnect.js';
 import {
-  stdinCommandName, VOICE_COMMANDS, DEGRADED_HINT,
+  lineTime, stdinCommandName, VOICE_COMMANDS, DEGRADED_HINT,
   voiceCommandPayload, backendReply, collaborativeConfig,
   REALTIME_COMMANDS, REALTIME_DEGRADED_HINT, LEAVE_REQUEST_HINT, realtimeConfig,
   REALTIME_REFUSED, REALTIME_REFUSED_MSG,
@@ -235,6 +236,14 @@ function emitFile(event) {
   if (outputFile) {
     try { appendFileSync(outputFile, JSON.stringify(event) + '\n'); } catch {}
   }
+}
+
+// Realtime transcript line: the --output file gets it with the time it was spoken. stdout
+// (only with --transcript-events) gets it without: every character there costs the agent tokens.
+function emitTranscript(line, timestamp, toStdout) {
+  if (toStdout) console.log(JSON.stringify(line));
+  const spoken = lineTime(timestamp);
+  emitFile(spoken ? { ...line, timestamp: spoken } : line);
 }
 
 function emitErr(msg) {
@@ -515,47 +524,6 @@ async function apiCall(method, path, body) {
   return resp.json();
 }
 
-async function checkCallActive(callId) {
-  try {
-    const data = await apiCall('GET', `/v1/calls/${callId}`);
-    if (data.status === 'ended' || data.status === 'error') {
-      return { active: false, reason: data.end_reason || data.status };
-    }
-    return { active: true, reason: '' };
-  } catch {
-    return { active: false, reason: 'api_unreachable' };
-  }
-}
-
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
-
-async function reconnectWS(callId) {
-  const delays = [1, 5, 10, 30];
-  const wsURL = API_BASE.replace('https://', 'wss://').replace('http://', 'ws://');
-  const wsURI = `${wsURL}/v1/calls/${callId}/ws?api_key=${API_KEY}`;
-  for (let i = 0; i < delays.length; i++) {
-    emitErr(`WebSocket reconnecting in ${delays[i]}s (attempt ${i + 1}/${delays.length})...`);
-    await sleep(delays[i] * 1000);
-    const { active, reason } = await checkCallActive(callId);
-    if (!active) {
-      emitErr(`Call no longer active: ${reason}`);
-      return null;
-    }
-    try {
-      const newWs = new WebSocket(wsURI);
-      await new Promise((resolve, reject) => {
-        newWs.on('open', resolve);
-        newWs.on('error', reject);
-      });
-      emitErr('WebSocket reconnected successfully');
-      return newWs;
-    } catch (e) {
-      emitErr(`Reconnect attempt ${i + 1} failed: ${e.message}`);
-    }
-  }
-  return null;
-}
-
 // ──────────────────────────────────────────────────────────────────────────────
 // MAIN
 // ──────────────────────────────────────────────────────────────────────────────
@@ -801,6 +769,7 @@ async function main() {
 
   // ── Wire up WebSocket event handlers ──
   function wireWS(socket) {
+    keepAlive(socket);
     socket.on('open', () => emitErr('WebSocket connected'));
 
     socket.on('message', (data) => {
@@ -855,7 +824,7 @@ async function main() {
         const text = (event.text || '').trim();
         if (!text) return;
         const line = { event: 'user.message', speaker, text };
-        if (opts.transcriptEvents) emit(line); else emitFile(line);
+        emitTranscript(line, event.timestamp, opts.transcriptEvents);
       } else if (eventType === 'transcript.final') {
         // Drive the barge-in state machine: STT just decided utterance ended.
         bargeIn.onFinal();
@@ -935,7 +904,7 @@ async function main() {
         emit(backendReply(event));
       } else if (eventType === 'voice.text') {
         const line = { event: 'voice.text', text: event.text || '' };
-        if (opts.realtime && !opts.transcriptEvents) emitFile(line); else emit(line);
+        if (opts.realtime) emitTranscript(line, event.timestamp, opts.transcriptEvents); else emit(line);
       } else if (eventType === 'voice.state') {
         // Chatty (every state change) — only with --voice-events.
         if ((opts.collaborative || opts.realtime) && opts.voiceEvents) emit({ event: 'voice.state', state: event.state || '' });
@@ -968,7 +937,7 @@ async function main() {
     socket.on('close', async () => {
       if (done) return;
       emitErr('WebSocket disconnected, checking call status...');
-      const newWs = await reconnectWS(callId);
+      const newWs = await reconnectCall({ apiBase: API_BASE, apiKey: API_KEY, callId, isDone: () => done, log: emitErr });
       if (newWs) {
         ws = newWs;
         wireWS(ws);

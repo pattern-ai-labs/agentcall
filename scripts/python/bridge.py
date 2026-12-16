@@ -204,6 +204,23 @@ def emit_file(event: dict):
             pass
 
 
+def _line_time(timestamp) -> str:
+    """When a line was spoken, in milliseconds (the backend sends up to nanoseconds); "" if unknown."""
+    if not timestamp or not isinstance(timestamp, str):
+        return ""
+    seconds, _, fraction = timestamp.rstrip("Z").partition(".")
+    return f"{seconds}.{(fraction + '000')[:3]}Z"
+
+
+def emit_transcript(line: dict, timestamp, to_stdout: bool):
+    """Realtime transcript line: the --output file gets it with the time it was spoken. stdout
+    (only with --transcript-events) gets it without: every character there costs the agent tokens."""
+    if to_stdout:
+        print(json.dumps(line), flush=True)
+    spoken = _line_time(timestamp)
+    emit_file({**line, "timestamp": spoken} if spoken else line)
+
+
 def _emit_command_error(command: str, message: str, request_id: str = ""):
     event = {"event": "command.error", "command": command, "message": message}
     if request_id:
@@ -539,6 +556,32 @@ class GateRaiseHand:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# RECONNECTING
+#
+# A network drop does not end the call: the bot stays in the meeting. So the
+# bridge keeps trying to come back until AgentCall says the call has ended.
+# "Can't reach AgentCall" is never taken as "the call is over".
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Waits between reconnect attempts (seconds); the last one repeats until the call has ended.
+RETRY_DELAYS = [1, 2, 4, 8, 15]
+
+
+def _retry_delay(attempt: int) -> int:
+    return RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
+
+
+def _log_retry(attempt: int) -> bool:
+    """Log the first attempts, then about every 5 minutes (a long outage must not flood stderr)."""
+    return attempt < 5 or attempt % 20 == 0
+
+
+def _handshake_status(exc: Exception) -> int:
+    """HTTP status of a refused WebSocket handshake (websockets 12 through 17), 0 if it was something else."""
+    return getattr(exc, "status_code", 0) or getattr(getattr(exc, "response", None), "status_code", 0) or 0
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # API CLIENT (minimal, inline — no external dependency beyond aiohttp)
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -599,12 +642,17 @@ class APIClient:
         return self.ws
 
     async def check_call_active(self, call_id: str) -> tuple:
-        """Check if call is still active via HTTP API. Returns (active, reason)."""
+        """Is the call still on? Returns (active, reason); reason "api_unreachable" = we don't know."""
         try:
             session = await self._get_session()
-            async with session.get(f"{API_BASE}/v1/calls/{call_id}") as resp:
-                if resp.status != 200:
+            async with session.get(f"{API_BASE}/v1/calls/{call_id}",
+                                   timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status == 404:
                     return False, "call_not_found"
+                if resp.status in (401, 403):
+                    return False, "unauthorized"
+                if resp.status != 200:
+                    return False, "api_unreachable"
                 data = await resp.json()
                 status = data.get("status", "")
                 if status in ("ended", "error"):
@@ -613,15 +661,24 @@ class APIClient:
         except Exception:
             return False, "api_unreachable"
 
-    async def reconnect_ws(self, call_id: str) -> bool:
-        """Reconnect WebSocket with exponential backoff. Returns True on success."""
-        delays = [1, 5, 10, 30]
-        for i, delay in enumerate(delays):
-            emit_err(f"WebSocket reconnecting in {delay}s (attempt {i + 1}/{len(delays)})...")
-            await asyncio.sleep(delay)
-            # Check if call is still active before reconnecting
+    async def reconnect_ws(self, call_id: str, done: Optional[asyncio.Event] = None) -> bool:
+        """Reconnect the WebSocket, retrying until it works (True) or the call has ended /
+        the agent asked to leave (False)."""
+        attempt = 0
+        while True:
+            delay = _retry_delay(attempt)
+            if _log_retry(attempt):
+                emit_err(f"WebSocket reconnecting in {delay}s (attempt {attempt + 1})...")
+            try:
+                await asyncio.wait_for((done or asyncio.Event()).wait(), timeout=delay)
+                return False
+            except asyncio.TimeoutError:
+                pass
+            attempt += 1
             active, reason = await self.check_call_active(call_id)
             if not active:
+                if reason == "api_unreachable":
+                    continue
                 emit_err(f"Call no longer active: {reason}")
                 return False
             try:
@@ -629,8 +686,11 @@ class APIClient:
                 emit_err("WebSocket reconnected successfully")
                 return True
             except Exception as e:
-                emit_err(f"Reconnect attempt {i + 1} failed: {e}")
-        return False
+                if _handshake_status(e) in (404, 410):  # no live session for this call any more
+                    emit_err("Call no longer active: session_gone")
+                    return False
+                if _log_retry(attempt):
+                    emit_err(f"Reconnect attempt {attempt} failed: {e}")
 
     async def send(self, command: dict):
         """Send with automatic retry on transient errors (e.g. WS reconnect window).
@@ -1101,10 +1161,7 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                     if realtime is not None:
                         if text:
                             line = {"event": "user.message", "speaker": speaker, "text": text}
-                            if transcript_events:
-                                emit(line)
-                            else:
-                                emit_file(line)
+                            emit_transcript(line, event.get("timestamp"), transcript_events)
                         continue
 
                     # Drive the barge-in state machine: STT just decided the
@@ -1214,8 +1271,8 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
 
                 elif event_type == "voice.text":
                     line = {"event": "voice.text", "text": event.get("text", "")}
-                    if realtime is not None and not transcript_events:
-                        emit_file(line)  # in agent.request's transcript anyway
+                    if realtime is not None:  # stdout only on request: in agent.request's transcript anyway
+                        emit_transcript(line, event.get("timestamp"), transcript_events)
                     else:
                         emit(line)
 
@@ -1284,7 +1341,7 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
             if done.is_set():
                 break
             emit_err("WebSocket disconnected, checking call status...")
-            if await client.reconnect_ws(call_id):
+            if await client.reconnect_ws(call_id, done):
                 ws = client.ws
                 emit_err("Resuming event stream")
                 continue

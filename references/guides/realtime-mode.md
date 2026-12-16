@@ -61,8 +61,9 @@ webpage modes).
   `leave` if you agree; otherwise ignore it and the bot stays.
 - **`voice.text`** — what the bot said (its own line of the transcript).
 - Transcript lines (`user.message` for people, `voice.text` for the bot) are written to the
-  `--output` file as they happen. They go to stdout only with `--transcript-events`, because every
-  event costs you tokens and `agent.request` already carries them.
+  `--output` file in the order they were spoken, each with a `timestamp` (UTC). They go to
+  stdout (without the time) only with `--transcript-events`, because every event costs you tokens
+  and `agent.request` already carries them.
 - `call.degraded` / `call.recovered` — the bot's voice went down / came back (see below).
 
 There is no `greeting.prompt`: the bot talks to people itself.

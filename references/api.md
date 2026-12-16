@@ -346,7 +346,7 @@ On connect, receives `call.state` snapshot with current status.
 | Event | Fields |
 |-------|--------|
 | `voice.state` | `state`: one of 7 values (see below) |
-| `voice.text` | `text`: sentence the bot is speaking |
+| `voice.text` | `text`: sentence the bot is speaking; realtime also `timestamp`: when the bot started it (UTC) |
 
 **voice.state values:**
 - `listening` — idle, waiting to be addressed

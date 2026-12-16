@@ -66,7 +66,10 @@ import { createConnection } from 'net';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 import {
-  stdinCommandName, VOICE_COMMANDS, DEGRADED_HINT,
+  keepAlive, logRetry, openSocket, reconnectCall, retryDelay, sleepUnlessDone, socketAnswers,
+} from './reconnect.js';
+import {
+  lineTime, stdinCommandName, VOICE_COMMANDS, DEGRADED_HINT,
   voiceCommandPayload, backendReply, collaborativeConfig,
   REALTIME_DEGRADED_HINT, LEAVE_REQUEST_HINT, realtimeConfig,
   REALTIME_REFUSED, REALTIME_REFUSED_MSG,
@@ -113,11 +116,29 @@ function cacheBustedUrl(base) {
 }
 
 class ScreenshareState {
-  constructor() {
+  constructor(port = 0) {
     this.active = false;
+    this.port = port;       // local port being shared through the tunnel (0 = a public URL / nothing)
+    this.starts = 0;        // shares issued by this bridge (tells a newer share from the dropped one)
+    this.resharing = false; // sharing again after a drop: its "stopped" is not news for the agent
+    this.botAway = false;   // Zoom removed the bot for now (call.zoom_rejoining … call.zoom_rejoined)
     this._waiters = [];
+    this._queue = Promise.resolve();
   }
-  markStarting() { this.active = true; }
+  // The bridge issued screenshare.start.
+  markStarting(port = 0) {
+    this.port = port;
+    this.starts++;
+    this.markStarted();
+  }
+  // FirstCall confirmed screenshare.started (also a share set up at call creation).
+  markStarted() { this.active = true; }
+  // One start / stop / swap / re-share at a time, in order.
+  run(fn) {
+    const result = this._queue.then(fn);
+    this._queue = result.catch(() => {});
+    return result;
+  }
   markStopped() {
     this.active = false;
     const ws = this._waiters;
@@ -325,6 +346,14 @@ function emitFile(event) {
   if (outputFile) {
     try { appendFileSync(outputFile, JSON.stringify(event) + '\n'); } catch {}
   }
+}
+
+// Realtime transcript line: the --output file gets it with the time it was spoken. stdout
+// (only with --transcript-events) gets it without: every character there costs the agent tokens.
+function emitTranscript(line, timestamp, toStdout) {
+  if (toStdout) console.log(JSON.stringify(line));
+  const spoken = lineTime(timestamp);
+  emitFile(spoken ? { ...line, timestamp: spoken } : line);
 }
 
 function emitErr(msg) {
@@ -730,51 +759,75 @@ class BridgeTunnelClient {
     this.uiPort = uiPort;
     this.screensharePort = screensharePort;
     this.webpagePort = 0;
+    this.onReconnect = null; // async callback: the tunnel is back after a drop
     this.ws = null;
     this.running = false;
+    this._attempt = 0; // reconnect attempts since the tunnel was last stable
   }
 
-  connect() {
-    return new Promise((resolve, reject) => {
-      this.running = true;
-      this.ws = new WebSocket(this.tunnelWSURL);
+  // Connects and registers. After a drop it reconnects by itself until close().
+  async connect() {
+    this.running = true;
+    await this._open();
+  }
 
-      this.ws.on('open', () => {
-        this.ws.send(JSON.stringify({
-          type: 'tunnel.register',
-          payload: {
-            tunnel_id: this.tunnelId,
-            tunnel_access_key: this.accessKey,
-            // Bodies travel as base64 both ways (binary-safe).
-            capabilities: ['binary_bodies'],
-          },
-        }));
-        emitErr(`Tunnel client connected (tunnel_id=${this.tunnelId.substring(0, 8)}...)`);
-        resolve();
-      });
-
-      this.ws.on('error', reject);
-      this.ws.on('message', (data) => {
-        try {
-          const msg = JSON.parse(data.toString());
-          if (msg.type === 'http.request') {
-            this._handleHTTP(msg);
-          } else if (msg.type === 'tunnel.error') {
-            emitErr(`TUNNEL ERROR: ${msg.message || 'unknown'}`);
-            emit({ event: 'error', message: `Tunnel: ${msg.message || 'unknown'}` });
-          }
-        } catch {}
-      });
-
-      this.ws.on('close', () => {
-        if (this.running) emitErr('Tunnel connection lost');
-      });
-
-      // Heartbeat
-      this._heartbeat = setInterval(() => {
-        if (this.ws?.readyState === WebSocket.OPEN) this.ws.ping();
-      }, 30000);
+  async _open() {
+    const ws = await openSocket(this.tunnelWSURL);
+    this.ws = ws;
+    ws.on('message', (data) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.type === 'http.request') {
+          this._handleHTTP(msg);
+        } else if (msg.type === 'tunnel.error') {
+          emitErr(`TUNNEL ERROR: ${msg.message || 'unknown'}`);
+          if (this._attempt === 0) emit({ event: 'error', message: `Tunnel: ${msg.message || 'unknown'}` }); // not on every retry
+        }
+      } catch {}
     });
+    // Stable again after 30 s: the next drop starts with short waits.
+    const stable = setTimeout(() => { this._attempt = 0; }, 30000);
+    ws.on('close', () => {
+      clearTimeout(stable);
+      if (!this.running) return;
+      if (this._attempt === 0) emitErr('Tunnel connection lost');
+      this._reconnect();
+    });
+    keepAlive(ws);
+    ws.send(JSON.stringify({
+      type: 'tunnel.register',
+      payload: {
+        tunnel_id: this.tunnelId,
+        tunnel_access_key: this.accessKey,
+        // Bodies travel as base64 both ways (binary-safe).
+        capabilities: ['binary_bodies'],
+      },
+    }));
+    emitErr(`Tunnel client connected (tunnel_id=${this.tunnelId.substring(0, 8)}...)`);
+  }
+
+  async _reconnect() {
+    while (this.running) {
+      const delay = retryDelay(this._attempt);
+      const log = logRetry(this._attempt);
+      this._attempt++;
+      if (log) emitErr(`Tunnel reconnecting in ${delay}s (attempt ${this._attempt})...`);
+      if (await sleepUnlessDone(delay, () => !this.running)) return;
+      try {
+        await this._open();
+      } catch (e) {
+        if (log) emitErr(`Tunnel reconnect failed: ${e.message}`);
+        continue;
+      }
+      // The server only answers a registration it refuses (and closes): still open = accepted.
+      const ws = this.ws;
+      setTimeout(() => {
+        if (this.running && ws === this.ws && ws.readyState === WebSocket.OPEN && this.onReconnect) {
+          this.onReconnect().catch((e) => emitErr(`re-share: ${e.message || e}`));
+        }
+      }, 1000);
+      return;
+    }
   }
 
   _resolvePort(path) {
@@ -850,7 +903,6 @@ class BridgeTunnelClient {
 
   close() {
     this.running = false;
-    clearInterval(this._heartbeat);
     if (this.ws) this.ws.close();
   }
 }
@@ -872,47 +924,6 @@ async function apiCall(method, path, body) {
     throw new Error(`API error ${resp.status}: ${text}`);
   }
   return resp.json();
-}
-
-async function checkCallActive(callId) {
-  try {
-    const data = await apiCall('GET', `/v1/calls/${callId}`);
-    if (data.status === 'ended' || data.status === 'error') {
-      return { active: false, reason: data.end_reason || data.status };
-    }
-    return { active: true, reason: '' };
-  } catch {
-    return { active: false, reason: 'api_unreachable' };
-  }
-}
-
-function sleepMs(ms) { return new Promise(r => setTimeout(r, ms)); }
-
-async function reconnectWS(callId) {
-  const delays = [1, 5, 10, 30];
-  const wsURL = API_BASE.replace('https://', 'wss://').replace('http://', 'ws://');
-  const wsURI = `${wsURL}/v1/calls/${callId}/ws?api_key=${API_KEY}`;
-  for (let i = 0; i < delays.length; i++) {
-    emitErr(`WebSocket reconnecting in ${delays[i]}s (attempt ${i + 1}/${delays.length})...`);
-    await sleepMs(delays[i] * 1000);
-    const { active, reason } = await checkCallActive(callId);
-    if (!active) {
-      emitErr(`Call no longer active: ${reason}`);
-      return null;
-    }
-    try {
-      const newWs = new WebSocket(wsURI);
-      await new Promise((resolve, reject) => {
-        newWs.on('open', resolve);
-        newWs.on('error', reject);
-      });
-      emitErr('WebSocket reconnected successfully');
-      return newWs;
-    } catch (e) {
-      emitErr(`Reconnect attempt ${i + 1} failed: ${e.message}`);
-    }
-  }
-  return null;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1013,7 +1024,7 @@ async function main() {
   }
 
   // ── Screenshare state (tracks active/stopped for screenshare.swap) ──
-  const screenshareState = new ScreenshareState();
+  const screenshareState = new ScreenshareState(tunnelClient ? opts.screensharePort : 0);
 
   // ── Auto-thinking + VAD buffer ──
   // auto_thinking flips the avatar to "thinking" on every user.message so the
@@ -1130,6 +1141,118 @@ async function main() {
     return false;
   }
 
+  // ── Screenshare ──
+  // screenshare.start / stop / swap from the agent (run through screenshareState.run).
+  async function screenshareCommand(command, cmd) {
+    if (command === 'screenshare.start') {
+      let url = cmd.url || '';
+      const port = cmd.port || 0;
+      if (port && tunnelClient && tunnelBaseUrl) {
+        // Pre-flight: confirm something is actually listening locally.
+        // Catches the "white screen" failure mode where the agent forgot
+        // to start its HTTP server, or killed it before sending start.
+        const reachable = await isPortReachable(port);
+        if (!reachable) {
+          emit({ event: 'screenshare.error',
+                 message: `localhost:${port} is not reachable. Is your local server running?` });
+          return;
+        }
+        tunnelClient.screensharePort = port;
+        url = cacheBustedUrl(tunnelBaseUrl + '/screenshare/');
+        emitErr(`Screenshare tunneling localhost:${port}`);
+      }
+      // External URLs pass through unchanged. Cache-busting is applied only to
+      // the local tunnel URL because that URL is byte-identical across swaps;
+      // appending ?_acv would break signed URLs (S3 pre-signed, Vimeo private,
+      // Power BI secure embed, etc.) where the signature covers the query.
+      if (url) {
+        screenshareState.markStarting(tunnelClient && tunnelBaseUrl ? port : 0);
+        await safeSend({ type: 'screenshare.start', url });
+      } else {
+        emit({ event: 'screenshare.error', message: "screenshare.start requires 'url' or 'port'" });
+      }
+
+    } else if (command === 'screenshare.stop') {
+      // NOTE: do NOT clear tunnelClient.screensharePort here — FirstCall's
+      // browser may have in-flight /screenshare/* fetches, and clearing the
+      // port would route them to uiPort (avatar template), producing garbage.
+      // Cleared in the screenshare.stopped event handler instead.
+      await safeSend({ type: 'screenshare.stop' });
+
+    } else if (command === 'screenshare.swap') {
+      // Atomic swap: stop the current screenshare, wait for FirstCall to confirm
+      // stop, then start the new one with a cache-busted URL.
+      const newUrl = cmd.url || '';
+      const newPort = cmd.port || 0;
+      if (!newUrl && !newPort) {
+        emit({ event: 'screenshare.error',
+               message: "screenshare.swap requires 'url' or 'port'" });
+        return;
+      }
+      if (newPort && tunnelClient && tunnelBaseUrl) {
+        const reachable = await isPortReachable(newPort);
+        if (!reachable) {
+          emit({ event: 'screenshare.error',
+                 message: `localhost:${newPort} is not reachable. Is your local server running?` });
+          return;
+        }
+      }
+      if (screenshareState.active) {
+        await safeSend({ type: 'screenshare.stop' });
+        const confirmed = await screenshareState.waitStopped(5000);
+        if (!confirmed) {
+          emitErr('screenshare.swap: stop timeout (5s) — proceeding anyway');
+        }
+      }
+      let finalUrl;
+      if (newPort && tunnelClient && tunnelBaseUrl) {
+        tunnelClient.screensharePort = newPort;
+        finalUrl = cacheBustedUrl(tunnelBaseUrl + '/screenshare/');
+        emitErr(`Screenshare swapped to localhost:${newPort}`);
+      } else {
+        // External URL — pass through unchanged. See comment in screenshare.start.
+        finalUrl = newUrl;
+      }
+      screenshareState.markStarting(tunnelClient && tunnelBaseUrl ? newPort : 0);
+      await safeSend({ type: 'screenshare.start', url: finalUrl });
+    }
+  }
+
+  // The tunnel is back after a network drop: share the local page again if it was
+  // being shared (a page loaded during the drop shows an error and does not reload
+  // by itself). Once per drop.
+  async function reshareAfterDrop() {
+    const state = screenshareState;
+    if (!state.active || !state.port) return; // nothing shared, or a public URL, which doesn't use the tunnel
+    const starts = state.starts;
+    while (state.botAway || !(await socketAnswers(ws))) { // needs the command line and the bot
+      if (done) return;
+      await sleep(1000);
+    }
+    await state.run(async () => {
+      // The agent stopped it or shared something else meanwhile?
+      if (done || !state.active || !state.port || state.starts !== starts) return;
+      const port = state.port;
+      if (!(await isPortReachable(port))) {
+        emit({ event: 'screenshare.error', message: `localhost:${port} is not reachable. Is your local server running?` });
+        return;
+      }
+      emitErr(`Connection is back — sharing localhost:${port} again`);
+      state.resharing = true;
+      try {
+        const stopped = state.waitStopped(5000);
+        await safeSend({ type: 'screenshare.stop' });
+        if (!(await stopped)) emitErr('re-share: stop timeout (5s) — proceeding anyway');
+        tunnelClient.screensharePort = port;
+        state.markStarting(port);
+        await safeSend({ type: 'screenshare.start', url: cacheBustedUrl(tunnelBaseUrl + '/screenshare/') });
+      } finally {
+        state.resharing = false;
+      }
+    });
+  }
+  if (tunnelClient) tunnelClient.onReconnect = reshareAfterDrop;
+
   // ── Stdin reader ──
   const rl = createInterface({ input: process.stdin });
   rl.on('line', async (line) => {
@@ -1227,80 +1350,9 @@ async function main() {
       emitCommandAck(command, requestId);
       await safeSend({ type: 'screenshot.take', request_id: requestId || 'screenshot' });
 
-    } else if (command === 'screenshare.start') {
+    } else if (['screenshare.start', 'screenshare.stop', 'screenshare.swap'].includes(command)) {
       emitCommandAck(command, requestId);
-      let url = cmd.url || '';
-      const port = cmd.port || 0;
-      if (port && tunnelClient && tunnelBaseUrl) {
-        // Pre-flight: confirm something is actually listening locally.
-        // Catches the "white screen" failure mode where the agent forgot
-        // to start its HTTP server, or killed it before sending start.
-        const reachable = await isPortReachable(port);
-        if (!reachable) {
-          emit({ event: 'screenshare.error',
-                 message: `localhost:${port} is not reachable. Is your local server running?` });
-          return;
-        }
-        tunnelClient.screensharePort = port;
-        url = cacheBustedUrl(tunnelBaseUrl + '/screenshare/');
-        emitErr(`Screenshare tunneling localhost:${port}`);
-      }
-      // External URLs pass through unchanged. Cache-busting is applied only to
-      // the local tunnel URL because that URL is byte-identical across swaps;
-      // appending ?_acv would break signed URLs (S3 pre-signed, Vimeo private,
-      // Power BI secure embed, etc.) where the signature covers the query.
-      if (url) {
-        screenshareState.markStarting();
-        await safeSend({ type: 'screenshare.start', url });
-      } else {
-        emit({ event: 'screenshare.error', message: "screenshare.start requires 'url' or 'port'" });
-      }
-
-    } else if (command === 'screenshare.stop') {
-      emitCommandAck(command, requestId);
-      // NOTE: do NOT clear tunnelClient.screensharePort here — FirstCall's
-      // browser may have in-flight /screenshare/* fetches, and clearing the
-      // port would route them to uiPort (avatar template), producing garbage.
-      // Cleared in the screenshare.stopped event handler instead.
-      await safeSend({ type: 'screenshare.stop' });
-
-    } else if (command === 'screenshare.swap') {
-      emitCommandAck(command, requestId);
-      // Atomic swap: stop the current screenshare, wait for FirstCall to confirm
-      // stop, then start the new one with a cache-busted URL.
-      const newUrl = cmd.url || '';
-      const newPort = cmd.port || 0;
-      if (!newUrl && !newPort) {
-        emit({ event: 'screenshare.error',
-               message: "screenshare.swap requires 'url' or 'port'" });
-        return;
-      }
-      if (newPort && tunnelClient && tunnelBaseUrl) {
-        const reachable = await isPortReachable(newPort);
-        if (!reachable) {
-          emit({ event: 'screenshare.error',
-                 message: `localhost:${newPort} is not reachable. Is your local server running?` });
-          return;
-        }
-      }
-      if (screenshareState.active) {
-        await safeSend({ type: 'screenshare.stop' });
-        const confirmed = await screenshareState.waitStopped(5000);
-        if (!confirmed) {
-          emitErr('screenshare.swap: stop timeout (5s) — proceeding anyway');
-        }
-      }
-      let finalUrl;
-      if (newPort && tunnelClient && tunnelBaseUrl) {
-        tunnelClient.screensharePort = newPort;
-        finalUrl = cacheBustedUrl(tunnelBaseUrl + '/screenshare/');
-        emitErr(`Screenshare swapped to localhost:${newPort}`);
-      } else {
-        // External URL — pass through unchanged. See comment in screenshare.start.
-        finalUrl = newUrl;
-      }
-      screenshareState.markStarting();
-      await safeSend({ type: 'screenshare.start', url: finalUrl });
+      await screenshareState.run(() => screenshareCommand(command, cmd)); // waits for a re-share after a drop to finish
 
     } else if (command === 'webpage.open') {
       emitCommandAck(command, requestId);
@@ -1348,6 +1400,7 @@ async function main() {
 
   // ── Wire up WebSocket event handlers ──
   function wireWS(socket) {
+    keepAlive(socket);
     socket.on('open', () => emitErr('WebSocket connected'));
 
     socket.on('message', async (data) => {
@@ -1367,9 +1420,11 @@ async function main() {
         emitErr('Bot joined the meeting' + (event.zoom_name ? ` on behalf of ${event.zoom_name}` : ''));
       } else if (eventType === 'call.zoom_rejoining') {
         // Zoom: the person the bot joined for left; Zoom removed the bot.
+        screenshareState.botAway = true;
         emit({ event: 'call.zoom_rejoining', call_id: callId, rejoin_until: event.rejoin_until || '' });
         emitErr('Zoom: the person the bot joined for left; the bot is out and rejoins when they are back (up to 5 minutes)');
       } else if (eventType === 'call.zoom_rejoined') {
+        screenshareState.botAway = false;
         emit({ event: 'call.zoom_rejoined', call_id: callId, zoom_name: event.zoom_name || '' });
         emitErr('Zoom: the bot is back in the meeting');
       } else if (eventType === 'call.reservation') {
@@ -1402,7 +1457,7 @@ async function main() {
         const text = (event.text || '').trim();
         if (!text) return;
         const line = { event: 'user.message', speaker, text };
-        if (opts.transcriptEvents) emit(line); else emitFile(line);
+        emitTranscript(line, event.timestamp, opts.transcriptEvents);
       } else if (eventType === 'transcript.final') {
         // Drive the barge-in state machine: STT just decided utterance ended.
         bargeIn.onFinal();
@@ -1444,7 +1499,7 @@ async function main() {
           emit({ event: 'chat.received', sender, message });
         }
       } else if (eventType === 'screenshare.started') {
-        screenshareState.markStarting();  // idempotent confirmation
+        screenshareState.markStarted();  // idempotent confirmation
         emit({ event: 'screenshare.started', url: event.url || '' });
         emitErr('Screenshare started');
       } else if (eventType === 'screenshare.stopped') {
@@ -1453,8 +1508,10 @@ async function main() {
           // Now safe to clear — no more in-flight /screenshare/* fetches.
           tunnelClient.screensharePort = 0;
         }
-        emit({ event: 'screenshare.stopped' });
-        emitErr('Screenshare stopped');
+        if (!screenshareState.resharing) {
+          emit({ event: 'screenshare.stopped' });
+          emitErr('Screenshare stopped');
+        }
       } else if (eventType === 'screenshare.error') {
         screenshareState.markStopped();  // unblock waiters from a failed start/stop
         emit({ event: 'screenshare.error', message: event.message || 'unknown' });
@@ -1514,7 +1571,7 @@ async function main() {
         emit(backendReply(event));
       } else if (eventType === 'voice.text') {
         const line = { event: 'voice.text', text: event.text || '' };
-        if (opts.realtime && !opts.transcriptEvents) emitFile(line); else emit(line);
+        if (opts.realtime) emitTranscript(line, event.timestamp, opts.transcriptEvents); else emit(line);
       } else if (eventType === 'voice.state') {
         // Chatty (every state change) — only with --voice-events.
         if ((opts.collaborative || opts.realtime) && opts.voiceEvents) emit({ event: 'voice.state', state: event.state || '' });
@@ -1547,10 +1604,12 @@ async function main() {
     socket.on('close', async () => {
       if (done) return;
       emitErr('WebSocket disconnected, checking call status...');
-      const newWs = await reconnectWS(callId);
+      const newWs = await reconnectCall({ apiBase: API_BASE, apiKey: API_KEY, callId, isDone: () => done, log: emitErr });
       if (newWs) {
         ws = newWs;
         wireWS(ws);
+        // A call.zoom_rejoined sent during the drop never reached us: don't wait for it.
+        screenshareState.botAway = false;
         emitErr('Resuming event stream');
       } else {
         emit({ event: 'call.ended', reason: 'connection_lost' });

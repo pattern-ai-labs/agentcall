@@ -70,6 +70,7 @@ Dependencies:
 import argparse
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import socket
@@ -130,15 +131,27 @@ def _cache_busted_url(base: str) -> str:
 
 
 class ScreenshareState:
-    """Tracks screenshare lifecycle so screenshare.swap can wait for stop confirmation."""
+    """Tracks screenshare lifecycle so screenshare.swap can wait for stop confirmation, and
+    what is being shared so it can be shared again after a network drop."""
 
-    def __init__(self):
+    def __init__(self, port: int = 0):
         self.active = False
+        self.port = port         # local port being shared through the tunnel (0 = a public URL / nothing)
+        self.starts = 0          # shares issued by this bridge (tells a newer share from the dropped one)
+        self.resharing = False   # sharing again after a drop: its "stopped" is not news for the agent
+        self.bot_away = False    # Zoom removed the bot for now (call.zoom_rejoining … call.zoom_rejoined)
+        self.lock = asyncio.Lock()  # one start / stop / swap / re-share at a time
         self._stopped_event = asyncio.Event()
         self._stopped_event.set()  # initially stopped → wait_stopped() returns immediately
 
-    def mark_starting(self):
+    def mark_starting(self, port: int = 0):
         """Bridge issued screenshare.start — active until FirstCall confirms stop."""
+        self.port = port
+        self.starts += 1
+        self.mark_started()
+
+    def mark_started(self):
+        """FirstCall confirmed screenshare.started (also a share set up at call creation)."""
         self.active = True
         self._stopped_event.clear()
 
@@ -232,6 +245,23 @@ def emit_file(event: dict):
                 f.write(json.dumps(event) + "\n")
         except Exception:
             pass
+
+
+def _line_time(timestamp) -> str:
+    """When a line was spoken, in milliseconds (the backend sends up to nanoseconds); "" if unknown."""
+    if not timestamp or not isinstance(timestamp, str):
+        return ""
+    seconds, _, fraction = timestamp.rstrip("Z").partition(".")
+    return f"{seconds}.{(fraction + '000')[:3]}Z"
+
+
+def emit_transcript(line: dict, timestamp, to_stdout: bool):
+    """Realtime transcript line: the --output file gets it with the time it was spoken. stdout
+    (only with --transcript-events) gets it without: every character there costs the agent tokens."""
+    if to_stdout:
+        print(json.dumps(line), flush=True)
+    spoken = _line_time(timestamp)
+    emit_file({**line, "timestamp": spoken} if spoken else line)
 
 
 def _emit_command_error(command: str, message: str, request_id: str = ""):
@@ -651,6 +681,32 @@ class GateRaiseHand:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# RECONNECTING
+#
+# A network drop does not end the call: the bot stays in the meeting. So the
+# bridge keeps trying to come back until AgentCall says the call has ended.
+# "Can't reach AgentCall" is never taken as "the call is over".
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Waits between reconnect attempts (seconds); the last one repeats until the call has ended.
+RETRY_DELAYS = [1, 2, 4, 8, 15]
+
+
+def _retry_delay(attempt: int) -> int:
+    return RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
+
+
+def _log_retry(attempt: int) -> bool:
+    """Log the first attempts, then about every 5 minutes (a long outage must not flood stderr)."""
+    return attempt < 5 or attempt % 20 == 0
+
+
+def _handshake_status(exc: Exception) -> int:
+    """HTTP status of a refused WebSocket handshake (websockets 12 through 17), 0 if it was something else."""
+    return getattr(exc, "status_code", 0) or getattr(getattr(exc, "response", None), "status_code", 0) or 0
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # API CLIENT (minimal, inline — no external dependency beyond aiohttp)
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -722,12 +778,17 @@ class APIClient:
         return self.ws
 
     async def check_call_active(self, call_id: str) -> tuple:
-        """Check if call is still active via HTTP API. Returns (active, reason)."""
+        """Is the call still on? Returns (active, reason); reason "api_unreachable" = we don't know."""
         try:
             session = await self._get_session()
-            async with session.get(f"{API_BASE}/v1/calls/{call_id}") as resp:
-                if resp.status != 200:
+            async with session.get(f"{API_BASE}/v1/calls/{call_id}",
+                                   timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status == 404:
                     return False, "call_not_found"
+                if resp.status in (401, 403):
+                    return False, "unauthorized"
+                if resp.status != 200:
+                    return False, "api_unreachable"
                 data = await resp.json()
                 status = data.get("status", "")
                 if status in ("ended", "error"):
@@ -736,14 +797,24 @@ class APIClient:
         except Exception:
             return False, "api_unreachable"
 
-    async def reconnect_ws(self, call_id: str) -> bool:
-        """Reconnect WebSocket with exponential backoff. Returns True on success."""
-        delays = [1, 5, 10, 30]
-        for i, delay in enumerate(delays):
-            emit_err(f"WebSocket reconnecting in {delay}s (attempt {i + 1}/{len(delays)})...")
-            await asyncio.sleep(delay)
+    async def reconnect_ws(self, call_id: str, done: Optional[asyncio.Event] = None) -> bool:
+        """Reconnect the WebSocket, retrying until it works (True) or the call has ended /
+        the agent asked to leave (False)."""
+        attempt = 0
+        while True:
+            delay = _retry_delay(attempt)
+            if _log_retry(attempt):
+                emit_err(f"WebSocket reconnecting in {delay}s (attempt {attempt + 1})...")
+            try:
+                await asyncio.wait_for((done or asyncio.Event()).wait(), timeout=delay)
+                return False
+            except asyncio.TimeoutError:
+                pass
+            attempt += 1
             active, reason = await self.check_call_active(call_id)
             if not active:
+                if reason == "api_unreachable":
+                    continue
                 emit_err(f"Call no longer active: {reason}")
                 return False
             try:
@@ -751,8 +822,11 @@ class APIClient:
                 emit_err("WebSocket reconnected successfully")
                 return True
             except Exception as e:
-                emit_err(f"Reconnect attempt {i + 1} failed: {e}")
-        return False
+                if _handshake_status(e) in (404, 410):  # no live session for this call any more
+                    emit_err("Call no longer active: session_gone")
+                    return False
+                if _log_retry(attempt):
+                    emit_err(f"Reconnect attempt {attempt} failed: {e}")
 
     async def send(self, command: dict):
         """Send with automatic retry on transient errors (e.g. WS reconnect window).
@@ -901,14 +975,19 @@ class BridgeTunnelClient:
         self.ui_port = ui_port
         self.screenshare_port = screenshare_port
         self.webpage_port = 0
+        self.on_reconnect = None  # async callback: the tunnel is back after a drop
         self._ws = None
         self._running = False
+        self._attempt = 0  # reconnect attempts since the tunnel was last stable
 
     async def connect(self):
-        """Connect to tunnel server and register."""
-        import base64 as b64
+        """Connect to tunnel server and register. After a drop it reconnects by itself until close()."""
         self._running = True
-        self._ws = await websockets.connect(self.tunnel_ws_url)
+        await self._open()
+
+    async def _open(self):
+        ws = await websockets.connect(self.tunnel_ws_url)
+        self._ws = ws
         # Send registration with tunnel_access_key (NOT the API key).
         await self._ws.send(json.dumps({
             "type": "tunnel.register",
@@ -920,8 +999,33 @@ class BridgeTunnelClient:
             },
         }))
         emit_err(f"Tunnel client connected (tunnel_id={self.tunnel_id[:8]}...)")
-        asyncio.create_task(self._read_loop())
-        asyncio.create_task(self._heartbeat())
+        asyncio.create_task(self._read_loop(ws))
+        asyncio.create_task(self._heartbeat(ws))
+
+    async def _reconnect(self):
+        while self._running:
+            delay = _retry_delay(self._attempt)
+            log = _log_retry(self._attempt)
+            self._attempt += 1
+            if log:
+                emit_err(f"Tunnel reconnecting in {delay}s (attempt {self._attempt})...")
+            await asyncio.sleep(delay)
+            if not self._running:
+                return
+            try:
+                await self._open()
+            except Exception as e:
+                if log:
+                    emit_err(f"Tunnel reconnect failed: {e}")
+                continue
+            asyncio.create_task(self._announce(self._ws))
+            return
+
+    async def _announce(self, ws):
+        """The server only answers a registration it refuses (and closes): still open = accepted."""
+        await asyncio.sleep(1)
+        if self._running and ws is self._ws and _ws_is_open(ws) and self.on_reconnect:
+            await self.on_reconnect()
 
     def _resolve_local_url(self, path: str) -> str:
         """Route to correct local port based on path prefix."""
@@ -936,9 +1040,9 @@ class BridgeTunnelClient:
             return f"http://localhost:{self.ui_port}{local_path}"
         return f"http://localhost:{self.ui_port}{path}"
 
-    async def _read_loop(self):
+    async def _read_loop(self, ws):
         try:
-            async for message in self._ws:
+            async for message in ws:
                 msg = json.loads(message)
                 msg_type = msg.get("type", "")
                 if msg_type == "http.request":
@@ -946,10 +1050,14 @@ class BridgeTunnelClient:
                 elif msg_type == "tunnel.error":
                     error_msg = msg.get("message", "unknown tunnel error")
                     emit_err(f"TUNNEL ERROR: {error_msg}")
-                    emit({"event": "error", "message": f"Tunnel: {error_msg}"})
+                    if self._attempt == 0:  # not on every retry
+                        emit({"event": "error", "message": f"Tunnel: {error_msg}"})
         except websockets.ConnectionClosed:
-            if self._running:
+            pass
+        if self._running:
+            if self._attempt == 0:
                 emit_err("Tunnel connection lost")
+            await self._reconnect()
 
     async def _handle_http(self, msg: dict):
         payload = msg.get("payload", msg)
@@ -999,12 +1107,13 @@ class BridgeTunnelClient:
             }
             await self._ws.send(json.dumps(response))
 
-    async def _heartbeat(self):
-        while self._running and _ws_is_open(self._ws):
+    async def _heartbeat(self, ws):
+        while self._running and _ws_is_open(ws):
             try:
                 await asyncio.sleep(30)
-                if _ws_is_open(self._ws):
-                    await self._ws.ping()
+                if _ws_is_open(ws):
+                    self._attempt = 0  # stable again: the next drop starts with short waits
+                    await ws.ping()
             except Exception:
                 break
 
@@ -1012,6 +1121,142 @@ class BridgeTunnelClient:
         self._running = False
         if self._ws:
             await self._ws.close()
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# SCREENSHARE COMMANDS
+# ──────────────────────────────────────────────────────────────────────────────
+
+async def _screenshare_command(command: str, cmd: dict, client: "APIClient", tunnel_client,
+                               tunnel_base_url: str, screenshare_state: Optional[ScreenshareState]):
+    """screenshare.start / stop / swap from the agent (caller holds screenshare_state.lock)."""
+    if command == "screenshare.start":
+        # Start screensharing. Accepts either:
+        #   {"command": "screenshare.start", "url": "https://..."}  — public URL
+        #   {"command": "screenshare.start", "port": 3001}          — local port via tunnel
+        url = cmd.get("url", "")
+        port = cmd.get("port", 0)
+        if port and tunnel_client and tunnel_base_url:
+            # Pre-flight: confirm something is actually listening locally.
+            # Catches the "white screen" failure mode where the agent forgot
+            # to start its HTTP server, or killed it before sending start.
+            if not _is_port_reachable("127.0.0.1", port):
+                emit({"event": "screenshare.error",
+                      "message": f"localhost:{port} is not reachable. Is your local server running?"})
+                return
+            tunnel_client.screenshare_port = port
+            url = _cache_busted_url(tunnel_base_url + "/screenshare/")
+            emit_err(f"Screenshare tunneling localhost:{port}")
+        # External URLs are passed through as-is. Cache-busting is applied
+        # only to the local tunnel URL because that URL is byte-identical
+        # across swaps (FirstCall's browser would otherwise see "same URL —
+        # don't reload" and keep showing the old content). Two different
+        # external URLs in a swap are already different, so the browser
+        # reloads naturally. Appending ?_acv would also break signed URLs
+        # (S3 pre-signed, Vimeo private, Power BI secure embed, etc.).
+        if url:
+            if screenshare_state:
+                screenshare_state.mark_starting(port if tunnel_client and tunnel_base_url else 0)
+            await client.send({
+                "type": "screenshare.start",
+                "url": url,
+            })
+        else:
+            emit({"event": "screenshare.error", "message": "screenshare.start requires 'url' or 'port'"})
+
+    elif command == "screenshare.stop":
+        # Stop screensharing. NOTE: we intentionally do NOT clear
+        # tunnel_client.screenshare_port here — FirstCall's browser may have
+        # in-flight /screenshare/* fetches, and clearing the port would route
+        # them to ui_port (the avatar template), producing garbage on screen.
+        # Cleared in the screenshare.stopped event handler instead.
+        await client.send({
+            "type": "screenshare.stop",
+        })
+
+    elif command == "screenshare.swap":
+        # Atomic swap: stop the current screenshare, wait for FirstCall to
+        # confirm stop, then start the new one with a cache-busted URL.
+        # Eliminates race conditions and cache reuse from naive stop+start.
+        new_url = cmd.get("url", "")
+        new_port = cmd.get("port", 0)
+        if not new_url and not new_port:
+            emit({"event": "screenshare.error",
+                  "message": "screenshare.swap requires 'url' or 'port'"})
+            return
+        # Pre-flight check on new local port
+        if new_port and tunnel_client and tunnel_base_url:
+            if not _is_port_reachable("127.0.0.1", new_port):
+                emit({"event": "screenshare.error",
+                      "message": f"localhost:{new_port} is not reachable. Is your local server running?"})
+                return
+        # Stop current if active, wait for FirstCall to confirm
+        if screenshare_state and screenshare_state.active:
+            await client.send({"type": "screenshare.stop"})
+            confirmed = await screenshare_state.wait_stopped(timeout=5.0)
+            if not confirmed:
+                emit_err("screenshare.swap: stop timeout (5s) — proceeding anyway")
+        # Build new URL. Cache-bust ONLY the local tunnel URL — external
+        # URLs pass through unchanged (signed URLs would break, and a swap
+        # to a different external URL already triggers a fresh load).
+        if new_port and tunnel_client and tunnel_base_url:
+            tunnel_client.screenshare_port = new_port
+            final_url = _cache_busted_url(tunnel_base_url + "/screenshare/")
+            emit_err(f"Screenshare swapped to localhost:{new_port}")
+        else:
+            final_url = new_url
+        if screenshare_state:
+            screenshare_state.mark_starting(new_port if tunnel_client and tunnel_base_url else 0)
+        await client.send({
+            "type": "screenshare.start",
+            "url": final_url,
+        })
+
+
+async def _ws_answers(ws, timeout: float = 5.0) -> bool:
+    """True if the other side answers a ping. Right after a network drop a dead connection can
+    still look open, and whatever is sent on it is lost."""
+    if not _ws_is_open(ws):
+        return False
+    try:
+        await asyncio.wait_for(await ws.ping(), timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+async def _reshare_after_drop(client: "APIClient", tunnel_client, tunnel_base_url: str,
+                              screenshare_state: ScreenshareState, done: asyncio.Event):
+    """The tunnel is back after a network drop: share the local page again if it was being shared
+    (a page loaded during the drop shows an error and does not reload by itself). Once per drop."""
+    state = screenshare_state
+    if not (state.active and state.port):
+        return  # nothing shared, or a public URL, which doesn't use the tunnel
+    starts = state.starts
+    while state.bot_away or not await _ws_answers(client.ws):  # needs the command line and the bot
+        if done.is_set():
+            return
+        await asyncio.sleep(1)
+    async with state.lock:
+        if done.is_set() or not (state.active and state.port) or state.starts != starts:
+            return  # the agent stopped it or shared something else meanwhile
+        port = state.port
+        if not _is_port_reachable("127.0.0.1", port):
+            emit({"event": "screenshare.error",
+                  "message": f"localhost:{port} is not reachable. Is your local server running?"})
+            return
+        emit_err(f"Connection is back — sharing localhost:{port} again")
+        state.resharing = True
+        try:
+            await client.send({"type": "screenshare.stop"})
+            if not await state.wait_stopped(timeout=5.0):
+                emit_err("re-share: stop timeout (5s) — proceeding anyway")
+            tunnel_client.screenshare_port = port
+            state.mark_starting(port)
+            await client.send({"type": "screenshare.start",
+                               "url": _cache_busted_url(tunnel_base_url + "/screenshare/")})
+        finally:
+            state.resharing = False
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1239,90 +1484,12 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
                     "request_id": cmd.get("request_id", "screenshot"),
                 })
 
-            elif command == "screenshare.start":
+            elif command in ("screenshare.start", "screenshare.stop", "screenshare.swap"):
                 _emit_command_ack(command, request_id)
-                # Start screensharing. Accepts either:
-                #   {"command": "screenshare.start", "url": "https://..."}  — public URL
-                #   {"command": "screenshare.start", "port": 3001}          — local port via tunnel
-                url = cmd.get("url", "")
-                port = cmd.get("port", 0)
-                if port and tunnel_client and tunnel_base_url:
-                    # Pre-flight: confirm something is actually listening locally.
-                    # Catches the "white screen" failure mode where the agent forgot
-                    # to start its HTTP server, or killed it before sending start.
-                    if not _is_port_reachable("127.0.0.1", port):
-                        emit({"event": "screenshare.error",
-                              "message": f"localhost:{port} is not reachable. Is your local server running?"})
-                        continue
-                    tunnel_client.screenshare_port = port
-                    url = _cache_busted_url(tunnel_base_url + "/screenshare/")
-                    emit_err(f"Screenshare tunneling localhost:{port}")
-                # External URLs are passed through as-is. Cache-busting is applied
-                # only to the local tunnel URL because that URL is byte-identical
-                # across swaps (FirstCall's browser would otherwise see "same URL —
-                # don't reload" and keep showing the old content). Two different
-                # external URLs in a swap are already different, so the browser
-                # reloads naturally. Appending ?_acv would also break signed URLs
-                # (S3 pre-signed, Vimeo private, Power BI secure embed, etc.).
-                if url:
-                    if screenshare_state:
-                        screenshare_state.mark_starting()
-                    await client.send({
-                        "type": "screenshare.start",
-                        "url": url,
-                    })
-                else:
-                    emit({"event": "screenshare.error", "message": "screenshare.start requires 'url' or 'port'"})
-
-            elif command == "screenshare.stop":
-                _emit_command_ack(command, request_id)
-                # Stop screensharing. NOTE: we intentionally do NOT clear
-                # tunnel_client.screenshare_port here — FirstCall's browser may have
-                # in-flight /screenshare/* fetches, and clearing the port would route
-                # them to ui_port (the avatar template), producing garbage on screen.
-                # Cleared in the screenshare.stopped event handler instead.
-                await client.send({
-                    "type": "screenshare.stop",
-                })
-
-            elif command == "screenshare.swap":
-                _emit_command_ack(command, request_id)
-                # Atomic swap: stop the current screenshare, wait for FirstCall to
-                # confirm stop, then start the new one with a cache-busted URL.
-                # Eliminates race conditions and cache reuse from naive stop+start.
-                new_url = cmd.get("url", "")
-                new_port = cmd.get("port", 0)
-                if not new_url and not new_port:
-                    emit({"event": "screenshare.error",
-                          "message": "screenshare.swap requires 'url' or 'port'"})
-                    continue
-                # Pre-flight check on new local port
-                if new_port and tunnel_client and tunnel_base_url:
-                    if not _is_port_reachable("127.0.0.1", new_port):
-                        emit({"event": "screenshare.error",
-                              "message": f"localhost:{new_port} is not reachable. Is your local server running?"})
-                        continue
-                # Stop current if active, wait for FirstCall to confirm
-                if screenshare_state and screenshare_state.active:
-                    await client.send({"type": "screenshare.stop"})
-                    confirmed = await screenshare_state.wait_stopped(timeout=5.0)
-                    if not confirmed:
-                        emit_err("screenshare.swap: stop timeout (5s) — proceeding anyway")
-                # Build new URL. Cache-bust ONLY the local tunnel URL — external
-                # URLs pass through unchanged (signed URLs would break, and a swap
-                # to a different external URL already triggers a fresh load).
-                if new_port and tunnel_client and tunnel_base_url:
-                    tunnel_client.screenshare_port = new_port
-                    final_url = _cache_busted_url(tunnel_base_url + "/screenshare/")
-                    emit_err(f"Screenshare swapped to localhost:{new_port}")
-                else:
-                    final_url = new_url
-                if screenshare_state:
-                    screenshare_state.mark_starting()
-                await client.send({
-                    "type": "screenshare.start",
-                    "url": final_url,
-                })
+                # The lock waits for a re-share after a network drop to finish.
+                async with (screenshare_state.lock if screenshare_state else contextlib.nullcontext()):
+                    await _screenshare_command(command, cmd, client, tunnel_client,
+                                               tunnel_base_url, screenshare_state)
 
             elif command == "webpage.open":
                 _emit_command_ack(command, request_id)
@@ -1498,7 +1665,7 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
             return
 
     # ── Set up screenshare state (tracks active/stopped for screenshare.swap) ──
-    screenshare_state = ScreenshareState()
+    screenshare_state = ScreenshareState(port=screenshare_port if tunnel_client else 0)
 
     # ── Set up VAD buffer (handler wired below, after auto_thinking exists) ──
     vad = VADBuffer(cooldown=vad_timeout)
@@ -1512,6 +1679,11 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
         return
 
     emit_err("WebSocket connected")
+
+    if tunnel_client:
+        async def on_tunnel_back():
+            await _reshare_after_drop(client, tunnel_client, tunnel_base_url, screenshare_state, done)
+        tunnel_client.on_reconnect = on_tunnel_back
 
     # ── Barge-in state machine ──
     # Three states (IDLE / WAITING_FOR_FINAL / COOLDOWN) driven by
@@ -1626,11 +1798,13 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
 
                 # ── Zoom: the person the bot joined for left; Zoom removed the bot ──
                 elif event_type == "call.zoom_rejoining":
+                    screenshare_state.bot_away = True
                     emit({"event": "call.zoom_rejoining", "call_id": call_id,
                           "rejoin_until": event.get("rejoin_until", "")})
                     emit_err("Zoom: the person the bot joined for left; the bot is out and rejoins when they are back (up to 5 minutes)")
 
                 elif event_type == "call.zoom_rejoined":
+                    screenshare_state.bot_away = False
                     emit({"event": "call.zoom_rejoined", "call_id": call_id, "zoom_name": event.get("zoom_name", "")})
                     emit_err("Zoom: the bot is back in the meeting")
 
@@ -1679,10 +1853,7 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                     if realtime is not None:
                         if text:
                             line = {"event": "user.message", "speaker": speaker, "text": text}
-                            if transcript_events:
-                                emit(line)
-                            else:
-                                emit_file(line)
+                            emit_transcript(line, event.get("timestamp"), transcript_events)
                         continue
 
                     # Drive the barge-in state machine: STT just decided the
@@ -1729,7 +1900,7 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
 
                 # ── Screenshare events ──
                 elif event_type == "screenshare.started":
-                    screenshare_state.mark_starting()  # idempotent confirmation
+                    screenshare_state.mark_started()  # idempotent confirmation
                     emit({"event": "screenshare.started", "url": event.get("url", "")})
                     emit_err("Screenshare started")
 
@@ -1738,8 +1909,9 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                     if tunnel_client:
                         # Now safe to clear — no more in-flight /screenshare/* fetches.
                         tunnel_client.screenshare_port = 0
-                    emit({"event": "screenshare.stopped"})
-                    emit_err("Screenshare stopped")
+                    if not screenshare_state.resharing:
+                        emit({"event": "screenshare.stopped"})
+                        emit_err("Screenshare stopped")
 
                 elif event_type == "screenshare.error":
                     screenshare_state.mark_stopped()  # unblock waiters from a failed start/stop
@@ -1823,8 +1995,8 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
 
                 elif event_type == "voice.text":
                     line = {"event": "voice.text", "text": event.get("text", "")}
-                    if realtime is not None and not transcript_events:
-                        emit_file(line)  # in agent.request's transcript anyway
+                    if realtime is not None:  # stdout only on request: in agent.request's transcript anyway
+                        emit_transcript(line, event.get("timestamp"), transcript_events)
                     else:
                         emit(line)
 
@@ -1885,8 +2057,10 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
             if done.is_set():
                 break
             emit_err("WebSocket disconnected, checking call status...")
-            if await client.reconnect_ws(call_id):
+            if await client.reconnect_ws(call_id, done):
                 ws = client.ws
+                # A call.zoom_rejoined sent during the drop never reached us: don't wait for it.
+                screenshare_state.bot_away = False
                 emit_err("Resuming event stream")
                 continue
             else:
