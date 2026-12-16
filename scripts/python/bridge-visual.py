@@ -287,6 +287,24 @@ REALTIME_REFUSED_MSG = ("Not available in realtime. Use inject.natural: with req
                         "agent.request, without it to say something now.")
 
 
+# Posting a chat message can take up to a minute while the bot shares its screen, so
+# many can be waiting for their echo at once.
+SENT_CHATS_MAX = 100
+CHAT_NOT_CONFIRMED_HINT = "The message may have been posted. Don't resend it automatically."
+
+
+def _emit_chat_failed(event: dict, sent_chats: deque):
+    """A send_chat message was not posted (or not confirmed): tell the agent."""
+    out = {"event": "chat.failed", "message": event.get("message", ""), "reason": event.get("reason", "unknown")}
+    if event.get("request_id"):
+        out["request_id"] = event["request_id"]
+    if out["reason"] == "not_confirmed":
+        out["hint"] = CHAT_NOT_CONFIRMED_HINT
+    elif out["message"] in sent_chats:
+        sent_chats.remove(out["message"])  # never posted: no echo will come
+    emit(out)
+
+
 def _emit_backend_reply(event: dict):
     """Forward the backend's command.ack / command.error for a voice command."""
     out = {"event": event.get("event") or event.get("type"), "command": event.get("command", "")}
@@ -1451,10 +1469,10 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
                 # handler below for the matching pop-on-match logic.
                 if sent_chats is not None and msg_text:
                     sent_chats.append(msg_text)
-                await client.send({
-                    "type": "meeting.send_chat",
-                    "message": msg_text,
-                })
+                chat = {"type": "meeting.send_chat", "message": msg_text}
+                if request_id:
+                    chat["request_id"] = request_id  # comes back in chat.failed
+                await client.send(chat)
 
             elif command == "raise_hand":
                 _emit_command_ack(command, request_id)
@@ -1697,9 +1715,9 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
     # by sender == bot_name alone is wrong — it drops legit human chat from
     # participants who happen to share the bot's display name. We instead match
     # on (sender == bot AND text equals something we just sent), with pop-on-
-    # match so each outbound chat consumes exactly one echo. maxlen=5 is
-    # plenty: FirstCall echoes within ~2-3s; entries don't need to live longer.
-    sent_chats: deque = deque(maxlen=5)
+    # match so each outbound chat consumes exactly one echo. The
+    # echo comes once the message is posted.
+    sent_chats: deque = deque(maxlen=SENT_CHATS_MAX)
 
     # ── Auto-thinking ──
     # On every user.message, the bridge flips the avatar to "thinking" so the
@@ -1917,6 +1935,13 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                     screenshare_state.mark_stopped()  # unblock waiters from a failed start/stop
                     emit({"event": "screenshare.error", "message": event.get("message", "unknown")})
                     emit_err(f"Screenshare error: {event.get('message', '')}")
+
+                # ── Our chat message was not posted (chat.sent is not forwarded) ──
+                elif event_type == "chat.failed":
+                    _emit_chat_failed(event, sent_chats)
+
+                elif event_type == "command.error" and event.get("command") == "meeting.send_chat":
+                    _emit_backend_reply({**event, "command": "send_chat"})
 
                 # ── Mic result (reply to the mic command) ──
                 elif event_type == "meeting.mic.result":

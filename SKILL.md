@@ -1424,6 +1424,7 @@ bridge.py still detects them and sends the prompt.
 ```json
 {"event": "user.message", "speaker": "Alice", "text": "can you check the health endpoint"}
 {"event": "chat.received", "sender": "Alice", "message": "here's the error: TypeError..."}
+{"event": "chat.failed", "message": "https://...", "reason": "chat_disabled", "request_id": "r1"}
 {"event": "tts.done"}
 {"event": "tts.error", "reason": "tts_unavailable"}
 {"event": "screenshot.result", "data": "base64-jpeg...", "width": 1920, "height": 1080, "request_id": "screenshot"}
@@ -1445,7 +1446,7 @@ Command reference:
 | Command | Fields | What it does |
 |---------|--------|-------------|
 | `tts.speak` | `text` (required), `voice` (default: af_heart), `speed` (default: 1.0) | Speak text in the meeting via TTS. |
-| `send_chat` | `message` (required) | Send a text message in the meeting chat. Use for URLs, code, text that sounds bad via TTS. Any language (UTF-8; `\uXXXX` escapes always work). |
+| `send_chat` | `message` (required), `request_id` (optional) | Send a text message in the meeting chat. If it can't be posted you get `chat.failed`; no news means it was posted or is still waiting (up to a minute while the bot shares its screen). Use for URLs, code, text that sounds bad via TTS. Any language (UTF-8; `\uXXXX` escapes always work). |
 | `raise_hand` | (none) | Raise the bot's hand. Useful in group meetings before speaking. |
 | `mic` | `action` ("on" / "off" / "toggle", default "on") | Unmute, mute, or toggle the bot's microphone. Useful when the bot joins muted in large group meetings. Replies with `meeting.mic.result` (`muted` = the mic state in the meeting afterwards, `noop` = already in that state); `command.error` if no result within 5 s. |
 | `screenshot` | `request_id` (optional, default: "screenshot") | Take a screenshot of the meeting view. Returns base64 JPEG. |
@@ -1657,7 +1658,7 @@ BRIDGE_PID=$!
 
 # Stream events (use your framework's streaming primitive on this command)
 tail -f "$EVENTS" | grep --line-buffered -E \
-  '"event": ?"(user\.message|greeting\.prompt|agent\.(request|leave_request)|call\.(ended|bot_ready|degraded|recovered|credits_low|max_duration_warning|reservation)|participant\.(joined|left)|chat\.received|command\.(ack|error)|meeting\.mic\.result|voice\.text|tts\.(done|error|interrupted)|screenshare\.error|webpage\.error)"'
+  '"event": ?"(user\.message|greeting\.prompt|agent\.(request|leave_request)|call\.(ended|bot_ready|degraded|recovered|credits_low|max_duration_warning|reservation)|participant\.(joined|left)|chat\.(received|failed)|command\.(ack|error)|meeting\.mic\.result|voice\.text|tts\.(done|error|interrupted)|screenshare\.error|webpage\.error)"'
 
 # Send a command (just append to the commands file)
 echo '{"type": "meeting.mic", "action": "on", "request_id": "unmute-1"}' >> "$COMMANDS"

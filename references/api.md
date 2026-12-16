@@ -340,6 +340,8 @@ On connect, receives `call.state` snapshot with current status.
 | `participant.left` | `participant.id`, `participant.name`, `participants[]` |
 | `active_speaker` | `speaker.id`, `speaker.name` (`null` when nobody speaking) |
 | `chat.message` | `sender`, `message`, `message_id`, `timestamp` |
+| `chat.sent` | Your message is in the meeting chat: `message`, `request_id`, `timestamp` (Google Meet) |
+| `chat.failed` | It was not posted: `message`, `request_id`, `reason`, `timestamp` (Google Meet). Reasons: `left`, `not_in_meeting`, `chat_unavailable`, `chat_box_missing`, `chat_disabled`, `not_confirmed`, `timeout`, `error`; treat unknown ones as a failure. `not_confirmed`: it may have been posted, so don't resend it automatically |
 
 ### Voice Events (collaborative only)
 
@@ -488,7 +490,7 @@ Use `GET /v1/tts/voices` for the full list.
 
 | Command | Fields | Description |
 |---------|--------|-------------|
-| `meeting.send_chat` | `message` | Send chat message (any language; send JSON as UTF-8 — `\uXXXX` escapes always work) |
+| `meeting.send_chat` | `message`, `request_id` (optional) | Send chat message. `command.ack` only means it was accepted; the result is `chat.sent` / `chat.failed`, which can take up to a minute while the bot shares its screen (any language; send JSON as UTF-8 — `\uXXXX` escapes always work) |
 | `meeting.raise_hand` | (none) | Raise bot's hand |
 | `meeting.mic` | `action` (`on` / `off` / `toggle`), `request_id` (optional) | Unmute / mute / toggle the bot's mic. Replies with `meeting.mic.result` |
 | `meeting.leave` | (none) | Leave meeting gracefully |
