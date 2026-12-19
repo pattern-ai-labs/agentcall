@@ -49,7 +49,7 @@ function config() {
 }
 
 function apiUrl() {
-  return process.env.AGENTCALL_API_URL || config().api_url || DEFAULT_API_URL;
+  return (process.env.AGENTCALL_API_URL || config().api_url || DEFAULT_API_URL).replace(/\/+$/, '');
 }
 
 function apiKey() {
@@ -66,7 +66,9 @@ export function parseStart(value, now = new Date()) {
     return value;
   }
   const ms = { m: 60000, h: 3600000, d: 86400000 }[m[2]] * parseInt(m[1], 10);
-  return new Date(now.getTime() + ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const target = new Date(now.getTime() + ms);
+  if (Number.isNaN(target.getTime())) throw new Error(`relative start "${value}" is out of range`);
+  return target.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
 // Send a request, resolve { status, body }. status 0 = network error.
@@ -81,6 +83,7 @@ function request(method, path, body) {
       headers['Content-Length'] = data.length;
     }
     const req = lib.request(url, { method, headers, timeout: 30000 }, (res) => {
+      res.setEncoding('utf8');
       let raw = '';
       res.on('data', (c) => (raw += c));
       res.on('end', () => {
@@ -140,7 +143,9 @@ async function main() {
     const mode = f.mode || 'audio';
     if (!MODES.includes(mode)) usage(`--mode must be one of: ${MODES.join(', ')}`);
     const count = f.count === undefined ? 1 : Number(f.count);
-    if (!Number.isInteger(count)) usage('--count must be a whole number (1-4)');
+    if (f.count === '' || !Number.isInteger(count) || count < 1 || count > 4) {
+      usage('--count must be a whole number (1-4)');
+    }
     if (!f.start) usage('--start is required');
     let startAt;
     try { startAt = parseStart(f.start); } catch (e) { usage(e.message); }

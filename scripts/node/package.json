@@ -3,6 +3,9 @@
   "version": "1.1.28",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
     "ws": "^8.16.0"
   }

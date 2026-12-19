@@ -50,7 +50,7 @@ function config() {
 }
 
 function apiUrl() {
-  return process.env.AGENTCALL_API_URL || config().api_url || DEFAULT_API_URL;
+  return (process.env.AGENTCALL_API_URL || config().api_url || DEFAULT_API_URL).replace(/\/+$/, '');
 }
 
 function apiKey() {
@@ -65,6 +65,7 @@ function request(method, path) {
     const headers = { Authorization: `Bearer ${apiKey()}` };
     if (method === 'POST' || method === 'PUT') headers['Content-Length'] = 0;
     const req = lib.request(url, { method, headers, timeout: 30000 }, (res) => {
+      res.setEncoding('utf8');
       let raw = '';
       res.on('data', (c) => (raw += c));
       res.on('end', () => {

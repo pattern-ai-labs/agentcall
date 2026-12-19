@@ -19,8 +19,8 @@ def load_api_key() -> str:
         return key
     if CONFIG_PATH.exists():
         try:
-            cfg = json.loads(CONFIG_PATH.read_text())
-            return cfg.get("api_key", "")
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            return cfg.get("api_key", "") if isinstance(cfg, dict) else ""
         except (json.JSONDecodeError, OSError):
             pass
     return ""
@@ -33,8 +33,8 @@ def load_api_url() -> str:
         return url
     if CONFIG_PATH.exists():
         try:
-            cfg = json.loads(CONFIG_PATH.read_text())
-            return cfg.get("api_url", "")
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            return cfg.get("api_url", "") if isinstance(cfg, dict) else ""
         except (json.JSONDecodeError, OSError):
             pass
     return ""
@@ -45,13 +45,15 @@ class AgentCallClient:
 
     def __init__(self, api_key: Optional[str] = None, base_url: str = ""):
         self.api_key = api_key or load_api_key()
-        self.base_url = base_url or load_api_url() or "https://api.agentcall.dev"
+        self.base_url = (base_url or load_api_url() or "https://api.agentcall.dev").rstrip("/")
         self._session: Optional[aiohttp.ClientSession] = None
+        self._ws = None
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
-                headers={"Authorization": f"Bearer {self.api_key}"}
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=aiohttp.ClientTimeout(total=30),
             )
         return self._session
 
@@ -89,15 +91,17 @@ class AgentCallClient:
             resp.raise_for_status()
             return await resp.json()
 
-    async def get_transcript(self, call_id: str, fmt: str = "json") -> dict:
-        """Download call transcript."""
+    async def get_transcript(self, call_id: str, fmt: str = "json"):
+        """Download call transcript (returns dict for json, str for text/markdown/srt)."""
         session = await self._get_session()
         async with session.get(
             f"{self.base_url}/v1/calls/{call_id}/transcript",
             params={"format": fmt},
         ) as resp:
             resp.raise_for_status()
-            return await resp.json()
+            if fmt == "json" or "application/json" in (resp.headers.get("Content-Type") or ""):
+                return await resp.json()
+            return await resp.text()
 
     # --- WebSocket ---
 
@@ -108,9 +112,16 @@ class AgentCallClient:
 
         async with websockets.connect(uri) as ws:
             self._ws = ws
-            async for message in ws:
-                event = json.loads(message)
-                yield event
+            try:
+                async for message in ws:
+                    try:
+                        event = json.loads(message)
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+                    if isinstance(event, dict):
+                        yield event
+            finally:
+                self._ws = None
 
     async def send_command(self, command: dict):
         """Send a command via the WebSocket with automatic retry on transient errors.

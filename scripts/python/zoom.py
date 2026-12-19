@@ -48,7 +48,8 @@ HINTS = {
 def _config() -> dict:
     if CONFIG_PATH.exists():
         try:
-            return json.loads(CONFIG_PATH.read_text())
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
         except (json.JSONDecodeError, OSError):
             pass
     return {}
@@ -56,7 +57,7 @@ def _config() -> dict:
 
 def api_url() -> str:
     """Resolve the API base URL: env var, then config, then the public default."""
-    return os.environ.get("AGENTCALL_API_URL") or _config().get("api_url") or DEFAULT_API_URL
+    return (os.environ.get("AGENTCALL_API_URL") or _config().get("api_url") or DEFAULT_API_URL).rstrip("/")
 
 
 def api_key() -> str:
@@ -119,7 +120,8 @@ def main():
         cid = urllib.parse.quote(args.connection_id.strip(), safe="")
         if args.cmd == "default":
             finish(*request("PUT", f"/v1/zoom/connections/{cid}/default"))
-        finish(*request("DELETE", f"/v1/zoom/connections/{cid}"))
+        else:
+            finish(*request("DELETE", f"/v1/zoom/connections/{cid}"))
 
 
 if __name__ == "__main__":

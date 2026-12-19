@@ -48,7 +48,8 @@ HINTS = {
 def _config() -> dict:
     if CONFIG_PATH.exists():
         try:
-            return json.loads(CONFIG_PATH.read_text())
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
         except (json.JSONDecodeError, OSError):
             pass
     return {}
@@ -56,7 +57,7 @@ def _config() -> dict:
 
 def api_url() -> str:
     """Resolve the API base URL: env var, then config, then the public default."""
-    return os.environ.get("AGENTCALL_API_URL") or _config().get("api_url") or DEFAULT_API_URL
+    return (os.environ.get("AGENTCALL_API_URL") or _config().get("api_url") or DEFAULT_API_URL).rstrip("/")
 
 
 def api_key() -> str:
@@ -74,8 +75,11 @@ def parse_start(value: str, now: datetime = None) -> str:
             raise ValueError(f"bad relative start {value!r}: use +Nm, +Nh or +Nd")
         return value
     n, unit = int(m.group(1)), m.group(2)
-    delta = {"m": timedelta(minutes=n), "h": timedelta(hours=n), "d": timedelta(days=n)}[unit]
-    t = (now or datetime.now(timezone.utc)) + delta
+    try:
+        delta = {"m": timedelta(minutes=n), "h": timedelta(hours=n), "d": timedelta(days=n)}[unit]
+        t = (now or datetime.now(timezone.utc)) + delta
+    except OverflowError:
+        raise ValueError(f"relative start {value!r} is out of range")
     return t.astimezone(timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -135,6 +139,8 @@ def main():
         finish(0, {"error": "API key not found. Set AGENTCALL_API_KEY or save it to ~/.agentcall/config.json"})
 
     if args.cmd == "book":
+        if not (1 <= args.count <= 4):
+            p.error("--count must be between 1 and 4")
         try:
             start_at = parse_start(args.start)
         except ValueError as e:

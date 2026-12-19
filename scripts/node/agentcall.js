@@ -22,11 +22,11 @@ export class AgentCallClient {
   constructor(apiKey, baseURL) {
     const cfg = loadConfig();
     this.apiKey = apiKey || process.env.AGENTCALL_API_KEY || cfg.api_key || '';
-    this.baseURL = baseURL || process.env.AGENTCALL_API_URL || cfg.api_url || 'https://api.agentcall.dev';
+    this.baseURL = (baseURL || process.env.AGENTCALL_API_URL || cfg.api_url || 'https://api.agentcall.dev').replace(/\/+$/, '');
     this.ws = null;
   }
 
-  async _fetch(method, path, body) {
+  async _fetch(method, path, body, expectJson = true) {
     const url = `${this.baseURL}${path}`;
     const opts = {
       method,
@@ -34,6 +34,7 @@ export class AgentCallClient {
         'Authorization': `Bearer ${this.apiKey}`,
         'Content-Type': 'application/json',
       },
+      signal: AbortSignal.timeout(30000),
     };
     if (body) opts.body = JSON.stringify(body);
     const resp = await fetch(url, opts);
@@ -41,7 +42,11 @@ export class AgentCallClient {
       const text = await resp.text();
       throw new Error(`API error ${resp.status}: ${text}`);
     }
-    return resp.json();
+    const contentType = resp.headers.get('content-type') || '';
+    if (expectJson || contentType.includes('application/json')) {
+      return resp.json();
+    }
+    return resp.text();
   }
 
   // --- Call Management ---
@@ -63,14 +68,15 @@ export class AgentCallClient {
   }
 
   async getTranscript(callId, format = 'json') {
-    return this._fetch('GET', `/v1/calls/${callId}/transcript?format=${format}`);
+    const q = encodeURIComponent(format);
+    return this._fetch('GET', `/v1/calls/${encodeURIComponent(callId)}/transcript?format=${q}`, null, format === 'json');
   }
 
   // --- WebSocket ---
 
   connectWS(callId, onEvent) {
-    const wsURL = this.baseURL.replace('https://', 'wss://').replace('http://', 'ws://');
-    const uri = `${wsURL}/v1/calls/${callId}/ws?api_key=${this.apiKey}`;
+    const wsURL = this.baseURL.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+    const uri = `${wsURL}/v1/calls/${encodeURIComponent(callId)}/ws?api_key=${encodeURIComponent(this.apiKey)}`;
 
     return new Promise((resolve, reject) => {
       this.ws = new WebSocket(uri);
@@ -78,8 +84,9 @@ export class AgentCallClient {
       this.ws.on('open', () => resolve());
       this.ws.on('error', (err) => reject(err));
       this.ws.on('message', (data) => {
-        const event = JSON.parse(data.toString());
-        onEvent(event);
+        let event;
+        try { event = JSON.parse(data.toString()); } catch { return; }
+        if (event && typeof event === 'object') onEvent(event);
       });
       this.ws.on('close', () => {
         onEvent({ event: 'ws.closed' });
