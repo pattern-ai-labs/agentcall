@@ -113,7 +113,9 @@ class Voice {
     this.queue.length = 0;
     if (this.current) {
       this.current.abort.abort();
-      this.ws.send(JSON.stringify({ type: "audio.clear" }));
+      if (this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: "audio.clear" }));
+      }
       console.log("  (interrupted)");
     }
   }
@@ -160,8 +162,8 @@ class Voice {
         sentSeconds = await this._sendPaced(frame, sentSeconds, start, signal);
       }
     }
-    if (buf.length) {
-      if (buf.length % 2) buf = buf.subarray(0, buf.length - 1); // keep whole 16-bit samples
+    if (buf.length % 2) buf = buf.subarray(0, buf.length - 1); // keep whole 16-bit samples
+    if (buf.length > 0) {
       await this._sendPaced(buf, sentSeconds, start, signal);
     }
   }
@@ -169,8 +171,14 @@ class Voice {
   async _sendPaced(frame, sentSeconds, start, signal) {
     // Send one frame, never getting more than LEAD_SECONDS ahead of real time.
     const ahead = sentSeconds - (Date.now() - start) / 1000;
-    if (ahead > LEAD_SECONDS) await sleep((ahead - LEAD_SECONDS) * 1000);
+    if (ahead > LEAD_SECONDS) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, (ahead - LEAD_SECONDS) * 1000);
+        signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+      });
+    }
     if (signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+    if (this.ws.readyState !== WebSocket.OPEN) return sentSeconds;
     this.ws.send(JSON.stringify({ type: "audio.inject", data: frame.toString("base64") }));
     return sentSeconds + frame.length / BYTES_PER_SECOND;
   }
@@ -198,15 +206,18 @@ async function main() {
   const call = await resp.json();
   console.log(`Call created: ${call.call_id} — admit '${botName}' if the meeting has a waiting room.`);
 
-  const endCall = () => fetch(`${API_BASE}/v1/calls/${call.call_id}`, { method: "DELETE", headers }).catch(() => {});
+  const ws = new WebSocket(`${call.ws_url}?api_key=${API_KEY}`);
+  const voice = new Voice(ws);
+
+  const endCall = () => {
+    voice.interrupt();
+    return fetch(`${API_BASE}/v1/calls/${call.call_id}`, { method: "DELETE", headers }).catch(() => {});
+  };
   process.on("SIGINT", async () => {
     console.log("\nStopped.");
     await endCall();
     process.exit(0);
   });
-
-  const ws = new WebSocket(`${call.ws_url}?api_key=${API_KEY}`);
-  const voice = new Voice(ws);
 
   ws.on("message", (data) => {
     const event = JSON.parse(data.toString());

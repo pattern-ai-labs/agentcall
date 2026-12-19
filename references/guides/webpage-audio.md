@@ -432,9 +432,8 @@ duration_seconds = base64_decoded_bytes / (24000 * 2)
 ## Troubleshooting
 
 **No audio playing:**
-- Check browser console for AudioContext errors
-- Browser autoplay policy may block audio until user interaction
-- Fix: add a "Click to start" button that creates the AudioContext
+- Check console logs for `AudioContext` errors or suspended state
+- Note: FirstCall's headless rendering browser cannot click buttons — do NOT gate `AudioContext` creation behind a "Click to start" button; call `ctx.resume()` if `ctx.state === 'suspended'`
 
 **Gaps between chunks:**
 - Use AgentCallAudio or implement proper queue scheduling
@@ -445,6 +444,5 @@ duration_seconds = base64_decoded_bytes / (24000 * 2)
 - Call `player.clear()` or stop all AudioBufferSourceNodes
 
 **Echo/feedback:**
-- The browser's audio output is captured by FirstCall (meeting infrastructure)
-- If your page also captures microphone input, you'll get feedback
-- Solution: don't capture microphone in your webpage — FirstCall (meeting infrastructure) handles meeting audio separately
+- The browser's audio output is captured into the meeting by FirstCall
+- Only capture microphone input (`getUserMedia`) if your webpage implements its own voice-agent pipeline (like `ui-templates/voice-agent/index.html`); passive avatar pages do not need `getUserMedia`

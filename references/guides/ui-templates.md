@@ -15,17 +15,26 @@ When you pass `--template`, the bridge script starts a local HTTP server and tun
 
 ## Template Reference
 
+### 0. pattern (Default) & ring — Minimal Radial / Neon Avatars
+
+- **`pattern` (default in `bridge-visual.*`):** 16-spoke radial sunburst visualizer with flat dark backgrounds tuned for video compression, human-readable activity labels, and `/tasks.json` work-in-progress rendering.
+- **`ring`:** Neon pulsing ring canvas with bot name, status text, and `/tasks.json` task list.
+
+**Query params:** `?ws=<url>&name=<bot_name>`
+
+---
+
 ### 1. orb — Animated Pulsing Orb
 
 Canvas-based animated orb that changes color for all 7 voice states.
 
 **Visual behavior:**
 - Blue (listening) -> light blue (actively listening) -> purple (thinking) -> yellow (waiting) -> green (speaking) -> red (interrupted) -> teal (follow-up)
-- Audio level reactive: pulses faster when the bot is speaking
+- Pulses faster when the bot is speaking
 
 **Best for:** Simple visual presence, minimal branding.
 
-**Query params:** `?ws=<url>`
+**Query params:** `?ws=<url>&name=<bot_name>`
 
 ---
 

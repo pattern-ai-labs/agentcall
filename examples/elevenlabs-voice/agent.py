@@ -146,9 +146,9 @@ class Voice:
                 while len(buf) >= FRAME_BYTES:
                     frame, buf = buf[:FRAME_BYTES], buf[FRAME_BYTES:]
                     sent_seconds = await self._send_paced(frame, sent_seconds, start)
+            if len(buf) % 2:                          # keep whole 16-bit samples
+                buf = buf[:-1]
             if buf:
-                if len(buf) % 2:                          # keep whole 16-bit samples
-                    buf = buf[:-1]
                 await self._send_paced(buf, sent_seconds, start)
 
     async def _send_paced(self, frame: bytes, sent_seconds: float, start: float) -> float:
@@ -217,7 +217,10 @@ async def run(meet_url: str, bot_name: str, voice_id: str, model_id: str):
                         break
                 await voice.close()
         finally:
-            await http.delete(f"{API_BASE}/v1/calls/{call_id}", headers=auth)
+            try:
+                await http.delete(f"{API_BASE}/v1/calls/{call_id}", headers=auth)
+            except Exception:
+                pass
 
 
 def main():

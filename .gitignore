@@ -6,4 +6,12 @@ __pycache__/
 *.db-wal
 node_modules/
 .DS_Store
+Thumbs.db
 .env
+.venv/
+venv/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.agentcall-state.json

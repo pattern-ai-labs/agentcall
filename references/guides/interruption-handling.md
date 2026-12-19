@@ -38,16 +38,13 @@ event during bot speech is a real interruption signal — not echo.
 
 ### Approach 0: Automatic (webpage modes 2-4) — RECOMMENDED
 
-In webpage modes, `agentcall-audio.js` handles interruption automatically:
-- When `transcript.partial` arrives while audio is playing → audio is cleared immediately
-- The `tts.interrupted` event is sent back through WebSocket with sentence tracking info
-- The bridge script forwards it to the agent as:
-  `{"event": "tts.interrupted", "reason": "user_speaking", "sentence_index": 1, "elapsed_ms": 800}`
-- The agent knows which sentence was interrupted and can decide how to respond
+In webpage modes, `agentcall-audio.js` handles interruption automatically using a 2-second / 2-word debounce:
+- On the first `transcript.partial` during playback, it pauses (`AudioContext.suspend()`) and starts a 2-second window (ignoring short 1-word fillers like "uh-huh").
+- Once 2 or more words arrive within the window, audio is cleared and `tts.interrupted` is sent back over WebSocket with sentence tracking lists:
+  `{"event": "tts.interrupted", "reason": "user_speaking", "played": ["First sentence."], "not_played": ["Second sentence that was cut.", "Third sentence."]}`
+- If the window expires below 2 words, playback resumes automatically.
 
-**No code needed** — this works out of the box with all built-in templates (orb, avatar,
-dashboard, blank, voice-agent). If you build a custom webpage, include `agentcall-audio.js`
-and wire the `onInterrupted` callback to send `tts.interrupted` back through the WebSocket.
+**No code needed** — this works out of the box with all built-in templates (`pattern`, `ring`, `orb`, `avatar`, `dashboard`, `blank`, `voice-agent`). If you build a custom webpage, include `agentcall-audio.js` and wire `onInterrupted` to send `tts.interrupted` back through the WebSocket.
 
 ### Approach 1: Simple — Check transcript.partial Before Speaking (audio mode)
 

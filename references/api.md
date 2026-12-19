@@ -343,7 +343,7 @@ On connect, receives `call.state` snapshot with current status.
 | `chat.sent` | Your message is in the meeting chat: `message`, `request_id`, `timestamp` (Google Meet) |
 | `chat.failed` | It was not posted: `message`, `request_id`, `reason`, `timestamp` (Google Meet). Reasons: `left`, `not_in_meeting`, `chat_unavailable`, `chat_box_missing`, `chat_disabled`, `not_confirmed`, `timeout`, `error`; treat unknown ones as a failure. `not_confirmed`: it may have been posted, so don't resend it automatically |
 
-### Voice Events (collaborative only)
+### Voice Events (collaborative & realtime)
 
 | Event | Fields |
 |-------|--------|
@@ -365,9 +365,9 @@ On connect, receives `call.state` snapshot with current status.
 |-------|--------|------|
 | `tts.started` | `destination` | TTS generation began |
 | `tts.done` | `destination` | Audio finished playing |
-| `tts.error` | `reason` | `tts_unavailable` or `tts_interrupted` |
+| `tts.error` | `reason` | `tts_unavailable`, `tts_interrupted`, `tts_timeout`, or `not_in_realtime` |
 | `tts.webpage_audio` | `data` (base64 PCM 24kHz), `sentence_index`, `sentence_text`, `duration_ms` | Audio chunk for webpage to play (webpage modes only). `sentence_index`, `sentence_text`, and `duration_ms` are optional fields, present when sent via `tts.speak`. |
-| `tts.interrupted` | `sentence_index`, `elapsed_ms`, `reason` | Sent by webpage when interruption detected |
+| `tts.interrupted` | `reason`, `played[]`, `not_played[]` | Sent by webpage when interruption detected (`agentcall-audio.js`) |
 | `tts.audio_clear` | (none) | Stop all audio playback immediately (interruption in webpage modes) |
 
 **`tts.webpage_audio`** — In webpage modes, audio from GetSun (collaborative voice intelligence)/AgentCall TTS arrives as base64 PCM chunks. Your webpage must decode and play them. Use `AgentCallAudio` for automatic queuing.
@@ -583,10 +583,11 @@ Voice Intelligence above); meeting commands sent before the bot is connected ret
 
 | Command | Requires |
 |---------|----------|
-| `inject.verbatim`, `inject.natural`, `trigger.speak`, `voice.contribute`, `voice.context_update` | collaborative strategy (realtime: only `inject.natural` and `voice.context_update`) |
-| `tts.speak`, `tts.generate` | any strategy (AgentCall TTS) |
+| `inject.verbatim`, `inject.natural`, `trigger.speak`, `voice.contribute`, `voice.context_update` | collaborative strategy (realtime: only `inject.natural`, `voice.context_update`, and `tasks.set`) |
+| `tts.speak` | direct strategy in bridges (`collaborative` and `realtime` bridges refuse `tts.speak` with `command.error`) |
+| `tts.generate` | any strategy (REST endpoint) |
 | `audio.inject` | audio mode, direct strategy |
-| `screenshare.start`, `screenshare.stop` | webpage-av-screenshare mode |
+| `screenshare.start`, `screenshare.stop`, `screenshare.swap` | webpage-av-screenshare mode |
 | `audio.chunk` events | audio mode + `audio_streaming: true` |
 | `transcript.partial` events | direct strategy |
 
@@ -634,7 +635,10 @@ Base plan: 6 hours, 1 concurrent call, all features.
 
 - [Collaborative Mode Guide](guides/collaborative-mode.md) — context system, inject patterns, background tasks, full examples
 - [Realtime Mode Guide](guides/realtime-mode.md) — the bot answers by itself and asks the agent with agent.request
+- [Bring Your Own Voice Guide](guides/bring-your-own-voice.md) — streaming custom PCM audio (e.g. ElevenLabs) via `audio.inject`
 - [Webpage Audio Guide](guides/webpage-audio.md) — audio queue, interruption handling, AgentCallAudio player, custom audio effects
+- [Webpage AV Guide](guides/webpage-av.md) — visual avatars and custom webpages as camera feed
+- [Webpage AV Screenshare Guide](guides/webpage-av-screenshare.md) — live screensharing slides and dashboards
 - [Interruption Handling Guide](guides/interruption-handling.md) — VAD, sentence tracking, resume patterns
 - [UI Templates Guide](guides/ui-templates.md) — all templates, voice states, mic setup, building custom pages
 - [Crash Recovery Guide](guides/crash-recovery.md) — event replay, deduplication, full recovery example
