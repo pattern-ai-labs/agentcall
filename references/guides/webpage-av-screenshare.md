@@ -59,7 +59,7 @@ Summary:
 
 # To change content: update state.json on your local server
 echo '{"slide": 1}' > /tmp/screenshare/state.json
-# The page polls /state.json every 2 seconds and re-renders
+# The page polls state.json every 2 seconds and re-renders
 ```
 
 ## Use Cases
@@ -118,7 +118,7 @@ const slides = [
 let current = -1;
 async function poll() {
   try {
-    const r = await fetch('/state.json?t=' + Date.now());
+    const r = await fetch('state.json?t=' + Date.now());
     const state = await r.json();
     if (state.slide !== current) {
       current = state.slide;
@@ -244,7 +244,7 @@ python -m http.server 3001 --directory /tmp/my-slides/
 
 The bridge automatically creates a tunnel from `localhost:3001` through AgentCall's
 tunnel server. FirstCall loads the page via the tunnel URL. The page polls
-`/state.json` on the same server — requests go through the tunnel back to localhost.
+`state.json` (relative path) on the same server — requests go through the tunnel back to localhost.
 When the agent updates `state.json`, the page detects the change and re-renders.
 
 ## Important Notes

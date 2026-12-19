@@ -60,7 +60,7 @@ echo '{"chart": "revenue", "data": {"revenue": 2.4, "growth": 15}}' > /tmp/scree
 // Page polls state.json and renders
 let lastState = '';
 setInterval(async () => {
-  const r = await fetch('/state.json?t=' + Date.now());
+  const r = await fetch('state.json?t=' + Date.now());
   const text = await r.text();
   if (text !== lastState) {
     lastState = text;
