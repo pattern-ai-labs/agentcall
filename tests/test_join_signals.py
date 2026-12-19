@@ -6,9 +6,10 @@ from pathlib import Path
 
 
 def load_join():
-    scripts = Path(__file__).resolve().parents[1] / "scripts" / "python"
-    sys.path.insert(0, str(scripts))  # join.py imports agentcall and tunnel as siblings
-    spec = importlib.util.spec_from_file_location("agentcall_join_for_test", scripts / "join.py")
+    scripts = str(Path(__file__).resolve().parents[1] / "scripts" / "python")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)  # join.py imports agentcall and tunnel as siblings
+    spec = importlib.util.spec_from_file_location("agentcall_join_for_test", Path(scripts) / "join.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -41,6 +42,7 @@ def no_signal_handlers(sig, callback):
 
 
 def prepare(monkeypatch, tmp_path):
+    FakeClient.instances.clear()
     join = load_join()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("AGENTCALL_API_KEY", "test-key")

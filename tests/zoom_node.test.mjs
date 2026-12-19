@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -90,12 +90,14 @@ test('realtime is the default strategy; a direct TTS voice keeps direct', () => 
 test('register.js shows the server reason for a refused sign-up', async () => {
   const api = await fakeAPI({ 'POST /v1/auth/email-otp/send': [400, {
     error: "sign-up with a '+' email address isn't supported — please use your main email address" }] });
+  const fakeHome = mkdtempSync(join(tmpdir(), 'ac-'));
   try {
     const r = await run('register.js', ['send', '--email', 'you+x@example.com'],
-      { AGENTCALL_API_URL: api.url, HOME: mkdtempSync(join(tmpdir(), 'ac-')) });
+      { AGENTCALL_API_URL: api.url, HOME: fakeHome, USERPROFILE: fakeHome });
     assert.equal(r.code, 1);
     assert.match(r.out.message, /'\+' email address/);
   } finally {
     api.srv.close();
+    rmSync(fakeHome, { recursive: true, force: true });
   }
 });
