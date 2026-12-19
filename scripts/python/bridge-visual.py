@@ -89,8 +89,13 @@ from websockets.protocol import State as _WSState
 
 def _ws_is_open(ws) -> bool:
     """True while a websockets connection is open. websockets >= 14 returns a
-    ClientConnection, which has no `.closed`; `.state` works on 12 through 17."""
-    return ws is not None and getattr(ws, "state", None) is _WSState.OPEN
+    ClientConnection, which has no `.closed`; `.state` works on 12 through 17.
+    Compare by value/name rather than identity so websockets 12-13 legacy State
+    enums match websockets.protocol.State.OPEN."""
+    if ws is None:
+        return False
+    state = getattr(ws, "state", None)
+    return state == _WSState.OPEN or getattr(state, "name", None) == "OPEN"
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -185,7 +190,7 @@ def emit(event: dict):
     print(line, flush=True)
     if _output_file:
         try:
-            with open(_output_file, "a") as f:
+            with open(_output_file, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except Exception:
             pass
@@ -241,7 +246,7 @@ def emit_file(event: dict):
     """Write an event to the --output file only (not stdout)."""
     if _output_file:
         try:
-            with open(_output_file, "a") as f:
+            with open(_output_file, "a", encoding="utf-8") as f:
                 f.write(json.dumps(event) + "\n")
         except Exception:
             pass
@@ -376,7 +381,9 @@ _config_path = Path.home() / ".agentcall" / "config.json"
 _config = {}
 if _config_path.exists():
     try:
-        _config = json.loads(_config_path.read_text())
+        _config = json.loads(_config_path.read_text(encoding="utf-8"))
+        if not isinstance(_config, dict):
+            _config = {}
     except (json.JSONDecodeError, OSError):
         pass
 
@@ -904,33 +911,34 @@ class TemplateServer:
         index_path = os.path.join(self.template_dir, "index.html")
         if not os.path.exists(index_path):
             return web.Response(status=404, text="Template not found")
-        with open(index_path, "r") as f:
+        with open(index_path, "r", encoding="utf-8") as f:
             html = f.read()
-        return web.Response(text=html, content_type="text/html")
+        return web.Response(text=html, content_type="text/html", charset="utf-8")
 
     async def handle_shared_js(self, request):
         """Serve the shared agentcall-audio.js file."""
         from aiohttp import web
         if os.path.exists(self.shared_js_path):
-            with open(self.shared_js_path, "r") as f:
-                return web.Response(text=f.read(), content_type="application/javascript")
+            with open(self.shared_js_path, "r", encoding="utf-8") as f:
+                return web.Response(text=f.read(), content_type="application/javascript", charset="utf-8")
         return web.Response(status=404)
 
     async def handle_tasks(self, request):
         """Serve the agent's current task list as JSON."""
         from aiohttp import web
-        return web.json_response({"tasks": self.current_tasks})
+        return web.json_response({"tasks": self.current_tasks}, headers={"Cache-Control": "no-store"})
 
     async def handle_static(self, request):
         """Serve other static files from the template directory."""
         from aiohttp import web
         filename = request.match_info.get("filename", "")
-        filepath = os.path.realpath(os.path.join(self.template_dir, filename))
-        # Prevent path traversal — file must be inside template directory
-        if not filepath.startswith(os.path.realpath(self.template_dir)):
+        base_dir = Path(os.path.realpath(self.template_dir))
+        target = Path(os.path.realpath(os.path.join(self.template_dir, filename)))
+        # Prevent path traversal — file must be strictly inside template directory
+        if not target.is_relative_to(base_dir):
             return web.Response(status=403, text="Forbidden")
-        if os.path.exists(filepath) and os.path.isfile(filepath):
-            return web.FileResponse(filepath)
+        if target.exists() and target.is_file():
+            return web.FileResponse(target)
         return web.Response(status=404)
 
 
@@ -940,9 +948,17 @@ async def start_template_server(template_name: str):
 
     # Find templates relative to this script: ../../ui-templates/
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    templates_base = os.path.join(script_dir, "..", "..", "ui-templates")
-    template_dir = os.path.join(templates_base, template_name)
-    shared_js = os.path.join(templates_base, "agentcall-audio.js")
+    templates_base = Path(os.path.realpath(os.path.join(script_dir, "..", "..", "ui-templates")))
+    if (not template_name or "/" in template_name or "\\" in template_name
+            or template_name in (".", "..") or os.path.isabs(template_name)):
+        emit_err(f"Invalid template name '{template_name}'")
+        return None, 0
+    template_dir_path = Path(os.path.realpath(os.path.join(str(templates_base), template_name)))
+    if not template_dir_path.is_relative_to(templates_base) or template_dir_path == templates_base:
+        emit_err(f"Invalid template name '{template_name}'")
+        return None, 0
+    template_dir = str(template_dir_path)
+    shared_js = os.path.join(str(templates_base), "agentcall-audio.js")
 
     if not os.path.isdir(template_dir):
         emit_err(f"Template '{template_name}' not found at {template_dir}")
@@ -1045,23 +1061,46 @@ class BridgeTunnelClient:
         if self._running and ws is self._ws and _ws_is_open(ws) and self.on_reconnect:
             await self.on_reconnect()
 
+    @staticmethod
+    def _strip_prefix(path: str, prefix: str) -> Optional[str]:
+        if path == prefix:
+            return "/"
+        if path.startswith(prefix + "/"):
+            return path[len(prefix):]
+        if path.startswith(prefix + "?"):
+            return "/" + path[len(prefix):]
+        return None
+
     def _resolve_local_url(self, path: str) -> str:
         """Route to correct local port based on path prefix."""
-        if path.startswith("/screenshare") and self.screenshare_port:
-            local_path = path[len("/screenshare"):] or "/"
-            return f"http://localhost:{self.screenshare_port}{local_path}"
-        if path.startswith("/webpage") and self.webpage_port:
-            local_path = path[len("/webpage"):] or "/"
-            return f"http://localhost:{self.webpage_port}{local_path}"
-        if path.startswith("/ui"):
-            local_path = path[len("/ui"):] or "/"
-            return f"http://localhost:{self.ui_port}{local_path}"
-        return f"http://localhost:{self.ui_port}{path}"
+        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+            raise ValueError("Invalid tunnel request path")
+        path_only = path.split("?", 1)[0]
+        if "@" in path_only or "\\" in path_only:
+            raise ValueError("Invalid characters in tunnel request path")
+
+        if self.screenshare_port:
+            stripped = self._strip_prefix(path, "/screenshare")
+            if stripped is not None:
+                return f"http://127.0.0.1:{int(self.screenshare_port)}{stripped}"
+        if self.webpage_port:
+            stripped = self._strip_prefix(path, "/webpage")
+            if stripped is not None:
+                return f"http://127.0.0.1:{int(self.webpage_port)}{stripped}"
+        stripped = self._strip_prefix(path, "/ui")
+        if stripped is not None:
+            return f"http://127.0.0.1:{int(self.ui_port)}{stripped}"
+        return f"http://127.0.0.1:{int(self.ui_port)}{path}"
 
     async def _read_loop(self, ws):
         try:
             async for message in ws:
-                msg = json.loads(message)
+                try:
+                    msg = json.loads(message)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if not isinstance(msg, dict):
+                    continue
                 msg_type = msg.get("type", "")
                 if msg_type == "http.request":
                     asyncio.create_task(self._handle_http(msg))
@@ -1091,14 +1130,33 @@ class BridgeTunnelClient:
         raw_body = payload.get("body", "") or ""
         body = base64.b64decode(raw_body) if binary else raw_body.encode()
 
-        local_url = self._resolve_local_url(path)
+        try:
+            local_url = self._resolve_local_url(path)
+        except ValueError as e:
+            if _ws_is_open(self._ws):
+                try:
+                    await self._ws.send(json.dumps({
+                        "type": "http.response",
+                        "request_id": request_id,
+                        "payload": {
+                            "request_id": request_id,
+                            "status": 400,
+                            "headers": {"Content-Type": "text/plain"},
+                            "body": str(e),
+                        },
+                    }))
+                except Exception:
+                    pass
+            return
 
         try:
             # Binary mode: auto_decompress=False passes the local server's bytes
             # through untouched, so Content-Encoding stays true for the browser.
-            async with aiohttp.ClientSession(auto_decompress=not binary) as session:
+            timeout = aiohttp.ClientTimeout(total=30)
+            async with aiohttp.ClientSession(auto_decompress=not binary, timeout=timeout) as session:
                 async with session.request(method, local_url, headers=headers,
-                                           data=body if body else None) as resp:
+                                           data=body if body else None,
+                                           allow_redirects=False) as resp:
                     resp_headers = {k: v for k, v in resp.headers.items()}
                     out = {"request_id": request_id, "status": resp.status, "headers": resp_headers}
                     if binary:
@@ -1111,19 +1169,24 @@ class BridgeTunnelClient:
                         "request_id": request_id,
                         "payload": out,
                     }
-                    await self._ws.send(json.dumps(response))
+                    if _ws_is_open(self._ws):
+                        await self._ws.send(json.dumps(response))
         except Exception as e:
-            response = {
-                "type": "http.response",
-                "request_id": request_id,
-                "payload": {
-                    "request_id": request_id,
-                    "status": 502,
-                    "headers": {"Content-Type": "text/plain"},
-                    "body": f"Local server error: {e}",
-                },
-            }
-            await self._ws.send(json.dumps(response))
+            if _ws_is_open(self._ws):
+                try:
+                    response = {
+                        "type": "http.response",
+                        "request_id": request_id,
+                        "payload": {
+                            "request_id": request_id,
+                            "status": 502,
+                            "headers": {"Content-Type": "text/plain"},
+                            "body": f"Local server error: {e}",
+                        },
+                    }
+                    await self._ws.send(json.dumps(response))
+                except Exception:
+                    pass
 
     async def _heartbeat(self, ws):
         while self._running and _ws_is_open(ws):
@@ -1377,6 +1440,8 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
                 cmd = json.loads(line.strip())
             except json.JSONDecodeError:
                 continue
+            if not isinstance(cmd, dict):
+                continue
 
             # Accept both the `command` shorthand and the raw API `type` form;
             # resolve aliases (e.g. meeting.mic -> mic). See _stdin_command_name.
@@ -1514,13 +1579,14 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
                 # Open a shareable webpage from a local port.
                 # Participants open the URL in their own browser (interactive, clickable).
                 port = cmd.get("port", 0)
-                if port and tunnel_client and tunnel_base_url:
+                valid_port = isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+                if valid_port and tunnel_client and tunnel_base_url:
                     tunnel_client.webpage_port = port
                     webpage_url = tunnel_base_url + "/webpage/"
                     emit_err(f"Webpage tunneling localhost:{port}")
                     emit({"event": "webpage.opened", "url": webpage_url})
                 else:
-                    emit({"event": "webpage.error", "message": "webpage.open requires 'port' and an active tunnel"})
+                    emit({"event": "webpage.error", "message": "webpage.open requires a valid integer 'port' (1-65535) and an active tunnel"})
 
             elif command == "webpage.close":
                 _emit_command_ack(command, request_id)
@@ -2012,10 +2078,12 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                     # set_state). Last-write-wins per the project convention.
                     await client.send({"type": "voice.state_update", "state": "interrupted"})
 
-                # ── Collaborative voice intelligence ──
+                # ── Collaborative / realtime voice intelligence ──
                 # (barge-in gate, raise-hand and the red interrupted state above
                 # only act on tts.speak, so they never run in collaborative.)
-                elif event_type in ("command.ack", "command.error") and event.get("command") in VOICE_COMMANDS:
+                elif (event_type in ("command.ack", "command.error")
+                      and (event.get("command") in VOICE_COMMANDS
+                           or (realtime is not None and event.get("command") in REALTIME_COMMANDS))):
                     _emit_backend_reply(event)
 
                 elif event_type == "voice.text":

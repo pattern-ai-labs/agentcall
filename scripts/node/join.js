@@ -109,6 +109,7 @@ async function main() {
 
   const client = new AgentCallClient(apiKey, opts.apiURL);
   let callId = checkExistingState();
+  let result = null;
 
   if (callId) {
     emit({ event: 'recovering', call_id: callId });
@@ -173,7 +174,7 @@ async function main() {
     }
 
     try {
-      const result = await client.createCall(params);
+      result = await client.createCall(params);
       callId = result.call_id;
       saveState(callId, opts);
       emit({
@@ -194,7 +195,8 @@ async function main() {
 
   // Start tunnel client if needed (not for public URLs or templates).
   let tunnelClient = null;
-  if (opts.mode !== 'audio' && !opts.template && !opts.webpageURL) {
+  if (opts.mode !== 'audio' && !opts.template && !opts.webpageURL
+      && result && result.tunnel_id && result.tunnel_access_key) {
     const wsURL = opts.apiURL.replace('https://', 'wss://').replace('http://', 'ws://');
     tunnelClient = new TunnelClient(
       `${wsURL}/internal/tunnel/connect`,
@@ -226,18 +228,19 @@ async function main() {
     });
   } catch (e) {
     emit({ event: 'ws.error', message: e.message });
+    cleanup(1);
   }
 
-  function cleanup() {
+  function cleanup(code = 0) {
     rl.close();
     if (tunnelClient) tunnelClient.close();
     client.close();
     cleanupState();
-    process.exit(0);
+    process.exit(code);
   }
 
-  process.on('SIGINT', cleanup);
-  process.on('SIGTERM', cleanup);
+  process.on('SIGINT', () => cleanup(0));
+  process.on('SIGTERM', () => cleanup(0));
 }
 
 main();

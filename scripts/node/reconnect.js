@@ -52,7 +52,7 @@ export function keepAlive(ws, intervalMs = 20000) {
     if (ws.readyState !== WebSocket.OPEN) return;
     if (!answered) { ws.terminate(); return; }
     answered = false;
-    ws.ping();
+    try { ws.ping(); } catch {}
   }, intervalMs);
   ws.on('close', () => clearInterval(timer));
 }
@@ -66,7 +66,7 @@ export function socketAnswers(ws, timeoutMs = 5000) {
     const onPong = () => finish(true);
     const timer = setTimeout(() => finish(false), timeoutMs);
     ws.on('pong', onPong);
-    ws.ping();
+    try { ws.ping(); } catch { finish(false); }
   });
 }
 
@@ -98,6 +98,7 @@ export async function reconnectCall({ apiBase, apiKey, callId, isDone, log }) {
     if (logRetry(attempt)) log(`WebSocket reconnecting in ${delay}s (attempt ${attempt + 1})...`);
     if (await sleepUnlessDone(delay, isDone)) return null;
     const { active, reason } = await checkCallActive(apiBase, apiKey, callId);
+    if (isDone()) return null;
     if (!active) {
       if (reason === 'api_unreachable') continue;
       log(`Call no longer active: ${reason}`);
@@ -105,6 +106,10 @@ export async function reconnectCall({ apiBase, apiKey, callId, isDone, log }) {
     }
     try {
       const ws = await openSocket(`${wsBase}/v1/calls/${callId}/ws?api_key=${apiKey}`);
+      if (isDone()) {
+        try { ws.close(); } catch {}
+        return null;
+      }
       log('WebSocket reconnected successfully');
       return ws;
     } catch (e) {

@@ -75,6 +75,7 @@ async def main():
 
     # Check for existing state (crash recovery).
     call_id = check_existing_state()
+    result = {}
 
     if call_id:
         print(json.dumps({"event": "recovering", "call_id": call_id}), flush=True)
@@ -163,7 +164,8 @@ async def main():
 
     # Start tunnel client if needed (not for public URLs or templates).
     tunnel_client = None
-    if args.mode != "audio" and not args.template and not args.webpage_url:
+    if (args.mode != "audio" and not args.template and not args.webpage_url
+            and result.get("tunnel_id") and result.get("tunnel_access_key")):
         tunnel_ws_url = args.api_url.replace("https://", "wss://").replace("http://", "ws://")
         tunnel_ws_url += "/internal/tunnel/connect"
         tunnel_client = TunnelClient(

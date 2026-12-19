@@ -27,7 +27,7 @@ CACHE_VERSION = 1
 FETCH_TIMEOUT = 5  # seconds
 
 UPDATE_COMMANDS = {
-    "marketplace": "/plugin marketplace update pattern-ai-labs-agentcall && /plugin update join-meeting",
+    "marketplace": "/plugin marketplace update agentcall && /plugin update join-meeting",
     "git": "git pull",
     "zip": f"Download the latest release from {REPO_URL}",
 }
@@ -48,7 +48,7 @@ def cache_path() -> Path:
 
 def read_current_version() -> str:
     try:
-        with open(plugin_json_path(), "r") as f:
+        with open(plugin_json_path(), "r", encoding="utf-8") as f:
             data = json.load(f)
         return str(data.get("version", "unknown"))
     except Exception:
@@ -75,8 +75,9 @@ def compare_versions(current: str, latest: str) -> bool:
 
 def load_cache() -> dict:
     try:
-        with open(cache_path(), "r") as f:
-            return json.load(f)
+        with open(cache_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -84,7 +85,7 @@ def load_cache() -> dict:
 def save_cache(data: dict) -> None:
     try:
         cache_path().parent.mkdir(parents=True, exist_ok=True)
-        with open(cache_path(), "w") as f:
+        with open(cache_path(), "w", encoding="utf-8") as f:
             json.dump(data, f)
     except Exception:
         pass
@@ -127,10 +128,10 @@ def main() -> int:
     current = read_current_version()
     cache = load_cache()
 
-    # Serve cached result if fresh.
+    # Serve cached result if fresh and still for the same local version.
     if cache_is_fresh(cache):
         result = cache.get("cached_result", {})
-        if result:
+        if isinstance(result, dict) and result and result.get("current_version") == current:
             result["cached"] = True
             print(json.dumps(result))
             return 0

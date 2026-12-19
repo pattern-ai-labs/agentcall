@@ -57,8 +57,8 @@
  *     npm install ws
  */
 
-import { readFileSync, existsSync, appendFileSync, readdirSync, statSync } from 'fs';
-import { join, dirname, resolve as resolvePath } from 'path';
+import { readFileSync, existsSync, appendFileSync, statSync, realpathSync } from 'fs';
+import { join, dirname, resolve as resolvePath, sep, isAbsolute } from 'path';
 import { homedir } from 'os';
 import { createInterface } from 'readline';
 import { createServer, request as httpRequest } from 'http';
@@ -73,9 +73,10 @@ import {
   lineTime, stdinCommandName, VOICE_COMMANDS, DEGRADED_HINT,
   voiceCommandPayload, backendReply, collaborativeConfig,
   REALTIME_DEGRADED_HINT, LEAVE_REQUEST_HINT, realtimeConfig,
-  REALTIME_REFUSED, REALTIME_REFUSED_MSG,
+  REALTIME_COMMANDS, REALTIME_REFUSED, REALTIME_REFUSED_MSG,
   defaultStrategy, zoomOptions, botReadyEvent, callEndedEvent,
 } from './stdin-commands.js';
+import { stripTunnelPrefix, validateTunnelPath } from './tunnel.js';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // SCREENSHARE HELPERS
@@ -148,6 +149,7 @@ class ScreenshareState {
   }
   // Returns Promise<boolean>: true if FirstCall confirmed stop, false on timeout.
   waitStopped(timeoutMs = 5000) {
+    if (!this.active) return Promise.resolve(true);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this._waiters = this._waiters.filter((w) => w !== resolver);
@@ -674,14 +676,23 @@ const MIME_TYPES = {
 
 function startTemplateServer(templateName) {
   return new Promise((resolve, reject) => {
-    const templatesBase = join(__dirname, '..', '..', 'ui-templates');
-    const templateDir = join(templatesBase, templateName);
-    const sharedJsPath = join(templatesBase, 'agentcall-audio.js');
-
-    if (!existsSync(templateDir)) {
-      reject(new Error(`Template '${templateName}' not found at ${templateDir}`));
+    const templatesBase = realpathSync(join(__dirname, '..', '..', 'ui-templates'));
+    if (!templateName || templateName === '.' || templateName === '..'
+        || templateName.includes('/') || templateName.includes('\\') || isAbsolute(templateName)) {
+      reject(new Error(`Invalid template name '${templateName}'`));
       return;
     }
+    const candidateDir = resolvePath(templatesBase, templateName);
+    if (!candidateDir.startsWith(templatesBase + sep) || !existsSync(candidateDir)) {
+      reject(new Error(`Template '${templateName}' not found at ${candidateDir}`));
+      return;
+    }
+    const templateDir = realpathSync(candidateDir);
+    if (!templateDir.startsWith(templatesBase + sep)) {
+      reject(new Error(`Invalid template name '${templateName}'`));
+      return;
+    }
+    const sharedJsPath = join(templatesBase, 'agentcall-audio.js');
 
     // Agent's current task list (max 3 strings, 30 chars each — validated in
     // the tasks.set command handler before write). Polled by templates via
@@ -707,7 +718,7 @@ function startTemplateServer(templateName) {
       // Serve agent's current task list (polled by templates every 2s for
       // live work-in-progress display).
       if (urlPath === '/tasks.json') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ tasks: state.currentTasks }));
         return;
       }
@@ -715,16 +726,29 @@ function startTemplateServer(templateName) {
       // Serve index
       if (urlPath === '/' || urlPath === '') urlPath = '/index.html';
 
-      const filePath = resolvePath(join(templateDir, urlPath));
-      // Prevent path traversal — file must be inside template directory
-      if (!filePath.startsWith(resolvePath(templateDir))) {
+      const candidatePath = resolvePath(join(templateDir, urlPath));
+      // Prevent path traversal — file must be strictly inside template directory
+      if (!candidatePath.startsWith(templateDir + sep)) {
         res.writeHead(403);
         res.end('Forbidden');
         return;
       }
-      if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+      if (!existsSync(candidatePath)) {
         res.writeHead(404);
         res.end('Not found');
+        return;
+      }
+      let filePath;
+      try {
+        filePath = realpathSync(candidatePath);
+      } catch {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+      if (!filePath.startsWith(templateDir + sep) || !statSync(filePath).isFile()) {
+        res.writeHead(403);
+        res.end('Forbidden');
         return;
       }
 
@@ -832,15 +856,17 @@ class BridgeTunnelClient {
   }
 
   _resolvePort(path) {
-    if (path.startsWith('/screenshare') && this.screensharePort) {
-      return { port: this.screensharePort, localPath: path.substring('/screenshare'.length) || '/' };
+    validateTunnelPath(path);
+    if (this.screensharePort) {
+      const stripped = stripTunnelPrefix(path, '/screenshare');
+      if (stripped !== null) return { port: this.screensharePort, localPath: stripped };
     }
-    if (path.startsWith('/webpage') && this.webpagePort) {
-      return { port: this.webpagePort, localPath: path.substring('/webpage'.length) || '/' };
+    if (this.webpagePort) {
+      const stripped = stripTunnelPrefix(path, '/webpage');
+      if (stripped !== null) return { port: this.webpagePort, localPath: stripped };
     }
-    if (path.startsWith('/ui')) {
-      return { port: this.uiPort, localPath: path.substring('/ui'.length) || '/' };
-    }
+    const stripped = stripTunnelPrefix(path, '/ui');
+    if (stripped !== null) return { port: this.uiPort, localPath: stripped };
     return { port: this.uiPort, localPath: path };
   }
 
@@ -859,9 +885,22 @@ class BridgeTunnelClient {
     const binary = payload.body_encoding === 'base64';
     const reqBody = payload.body ? Buffer.from(payload.body, binary ? 'base64' : 'utf8') : null;
 
-    const { port, localPath } = this._resolvePort(path);
+    let port;
+    let localPath;
+    try {
+      ({ port, localPath } = this._resolvePort(path));
+    } catch (err) {
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({
+          type: 'http.response',
+          request_id: requestId,
+          payload: { request_id: requestId, status: 400, headers: { 'Content-Type': 'text/plain' }, body: err.message },
+        }));
+      }
+      return;
+    }
 
-    const options = { hostname: 'localhost', port, path: localPath, method, headers };
+    const options = { hostname: '127.0.0.1', port, path: localPath, method, headers, timeout: 30000 };
     const req = httpRequest(options, (res) => {
       const chunks = [];
       res.on('data', (chunk) => chunks.push(chunk));
@@ -888,6 +927,7 @@ class BridgeTunnelClient {
       });
     });
 
+    req.on('timeout', () => req.destroy(new Error('Local server timeout')));
     req.on('error', (err) => {
       if (this.ws?.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify({
@@ -1198,8 +1238,9 @@ async function main() {
         }
       }
       if (screenshareState.active) {
+        const stopped = screenshareState.waitStopped(5000);
         await safeSend({ type: 'screenshare.stop' });
-        const confirmed = await screenshareState.waitStopped(5000);
+        const confirmed = await stopped;
         if (!confirmed) {
           emitErr('screenshare.swap: stop timeout (5s) — proceeding anyway');
         }
@@ -1258,6 +1299,7 @@ async function main() {
   rl.on('line', async (line) => {
     let cmd;
     try { cmd = JSON.parse(line.trim()); } catch { return; }
+    if (!cmd || typeof cmd !== 'object' || Array.isArray(cmd)) return;
     // Accept both the `command` shorthand and the raw API `type` form; resolve
     // aliases (e.g. meeting.mic -> mic). See stdin-commands.js.
     const command = stdinCommandName(cmd);
@@ -1358,14 +1400,15 @@ async function main() {
 
     } else if (command === 'webpage.open') {
       emitCommandAck(command, requestId);
-      const port = cmd.port || 0;
-      if (port && tunnelClient && tunnelBaseUrl) {
+      const port = cmd.port;
+      const validPort = Number.isInteger(port) && port >= 1 && port <= 65535;
+      if (validPort && tunnelClient && tunnelBaseUrl) {
         tunnelClient.webpagePort = port;
         const webpageUrl = tunnelBaseUrl + '/webpage/';
         emitErr(`Webpage tunneling localhost:${port}`);
         emit({ event: 'webpage.opened', url: webpageUrl });
       } else {
-        emit({ event: 'webpage.error', message: "webpage.open requires 'port' and an active tunnel" });
+        emit({ event: 'webpage.error', message: "webpage.open requires a valid integer 'port' (1-65535) and an active tunnel" });
       }
 
     } else if (command === 'webpage.close') {
@@ -1395,6 +1438,7 @@ async function main() {
       emitCommandAck(command, requestId);
       await safeSend({ type: 'meeting.leave' });
       done = true;
+      cleanup();
     } else {
       emitCommandError(command || '<missing>', 'unknown bridge stdin command', requestId);
     }
@@ -1409,6 +1453,7 @@ async function main() {
       if (done) return;
       let event;
       try { event = JSON.parse(data.toString()); } catch { return; }
+      if (!event || typeof event !== 'object') return;
       const eventType = event.event || event.type || '';
 
       if (eventType === 'call.bot_joining_meeting') {
@@ -1570,10 +1615,11 @@ async function main() {
         // Realtime: the voice sets the avatar state itself.
         if (!opts.realtime) await safeSend({ type: 'voice.state_update', state: 'interrupted' });
       } else if ((eventType === 'command.ack' || eventType === 'command.error')
-                 && VOICE_COMMANDS.includes(event.command)) {
-        // ── Collaborative voice intelligence ── (the barge-in gate, raise-hand
-        // and the red interrupted state above only act on tts.speak, so they
-        // never run in collaborative.)
+                 && (VOICE_COMMANDS.includes(event.command)
+                     || (opts.realtime && REALTIME_COMMANDS.includes(event.command)))) {
+        // ── Collaborative / realtime voice intelligence ── (the barge-in gate,
+        // raise-hand and the red interrupted state above only act on tts.speak,
+        // so they never run in collaborative.)
         emit(backendReply(event));
       } else if (eventType === 'voice.text') {
         const line = { event: 'voice.text', text: event.text || '' };
@@ -1612,12 +1658,14 @@ async function main() {
       emitErr('WebSocket disconnected, checking call status...');
       const newWs = await reconnectCall({ apiBase: API_BASE, apiKey: API_KEY, callId, isDone: () => done, log: emitErr });
       if (newWs) {
+        if (done) { try { newWs.close(); } catch {} return; }
         ws = newWs;
         wireWS(ws);
         // A call.zoom_rejoined sent during the drop never reached us: don't wait for it.
         screenshareState.botAway = false;
         emitErr('Resuming event stream');
       } else {
+        if (done) return;
         emit({ event: 'call.ended', reason: 'connection_lost' });
         emitErr('WebSocket reconnection failed — call ended');
         done = true;

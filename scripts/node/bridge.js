@@ -678,6 +678,7 @@ async function main() {
   rl.on('line', async (line) => {
     let cmd;
     try { cmd = JSON.parse(line.trim()); } catch { return; }
+    if (!cmd || typeof cmd !== 'object' || Array.isArray(cmd)) return;
     // Accept both the `command` shorthand and the raw API `type` form; resolve
     // aliases (e.g. meeting.mic -> mic). See stdin-commands.js.
     const command = stdinCommandName(cmd);
@@ -764,6 +765,7 @@ async function main() {
       emitCommandAck(command, requestId);
       await safeSend({ type: 'meeting.leave' });
       done = true;
+      cleanup();
     } else {
       emitCommandError(command || '<missing>', 'unknown bridge stdin command', requestId);
     }
@@ -778,6 +780,7 @@ async function main() {
       if (done) return;
       let event;
       try { event = JSON.parse(data.toString()); } catch { return; }
+      if (!event || typeof event !== 'object') return;
       const eventType = event.event || event.type || '';
 
       if (eventType === 'call.bot_joining_meeting') {
@@ -945,10 +948,12 @@ async function main() {
       emitErr('WebSocket disconnected, checking call status...');
       const newWs = await reconnectCall({ apiBase: API_BASE, apiKey: API_KEY, callId, isDone: () => done, log: emitErr });
       if (newWs) {
+        if (done) { try { newWs.close(); } catch {} return; }
         ws = newWs;
         wireWS(ws);
         emitErr('Resuming event stream');
       } else {
+        if (done) return;
         emit({ event: 'call.ended', reason: 'connection_lost' });
         emitErr('WebSocket reconnection failed — call ended');
         done = true;

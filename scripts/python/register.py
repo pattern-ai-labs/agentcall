@@ -98,14 +98,24 @@ def cmd_verify(email, code, name):
 def _save_key(key):
     """Merge api_key into ~/.agentcall/config.json, preserving other fields."""
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(CONFIG_PATH.parent, 0o700)
+    except OSError:
+        pass
     cfg = {}
     if CONFIG_PATH.exists():
         try:
-            cfg = json.loads(CONFIG_PATH.read_text())
+            loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cfg = loaded
         except (json.JSONDecodeError, OSError):
             cfg = {}
     cfg["api_key"] = key
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2))
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    try:
+        os.chmod(CONFIG_PATH, 0o600)
+    except OSError:
+        pass
 
 
 def default_key_name():

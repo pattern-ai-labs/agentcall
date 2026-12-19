@@ -115,7 +115,7 @@ def emit(event: dict):
     print(line, flush=True)
     if _output_file:
         try:
-            with open(_output_file, "a") as f:
+            with open(_output_file, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except Exception:
             pass
@@ -198,7 +198,7 @@ def emit_file(event: dict):
     """Write an event to the --output file only (not stdout)."""
     if _output_file:
         try:
-            with open(_output_file, "a") as f:
+            with open(_output_file, "a", encoding="utf-8") as f:
                 f.write(json.dumps(event) + "\n")
         except Exception:
             pass
@@ -313,7 +313,9 @@ _config_path = Path.home() / ".agentcall" / "config.json"
 _config = {}
 if _config_path.exists():
     try:
-        _config = json.loads(_config_path.read_text())
+        _config = json.loads(_config_path.read_text(encoding="utf-8"))
+        if not isinstance(_config, dict):
+            _config = {}
     except (json.JSONDecodeError, OSError):
         pass
 
@@ -825,6 +827,8 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
             try:
                 cmd = json.loads(line.strip())
             except json.JSONDecodeError:
+                continue
+            if not isinstance(cmd, dict):
                 continue
 
             command = _stdin_command_name(cmd)

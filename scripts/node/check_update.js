@@ -28,7 +28,7 @@ const CACHE_VERSION = 1;
 const FETCH_TIMEOUT_MS = 5000;
 
 const UPDATE_COMMANDS = {
-  marketplace: '/plugin marketplace update pattern-ai-labs-agentcall && /plugin update join-meeting',
+  marketplace: '/plugin marketplace update agentcall && /plugin update join-meeting',
   git: 'git pull',
   zip: `Download the latest release from ${REPO_URL}`,
 };
@@ -78,7 +78,8 @@ function compareVersions(current, latest) {
 function loadCache() {
   try {
     const raw = readFileSync(cachePath(), 'utf8');
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -94,7 +95,7 @@ function saveCache(data) {
 }
 
 function cacheIsFresh(cache) {
-  if (!cache.last_checked) return false;
+  if (!cache || typeof cache !== 'object' || !cache.last_checked) return false;
   try {
     const last = new Date(cache.last_checked).getTime();
     const now = Date.now();
@@ -159,7 +160,7 @@ async function main() {
 
   if (cacheIsFresh(cache)) {
     const result = cache.cached_result;
-    if (result) {
+    if (result && typeof result === 'object' && result.current_version === current) {
       result.cached = true;
       console.log(JSON.stringify(result));
       return 0;
@@ -199,4 +200,6 @@ async function main() {
   }
 }
 
-main().then((code) => process.exit(code));
+main()
+  .then((code) => process.exit(code))
+  .catch(() => process.exit(0));

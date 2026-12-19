@@ -18,8 +18,13 @@ from websockets.protocol import State as _WSState
 
 def _ws_is_open(ws) -> bool:
     """True while a websockets connection is open. websockets >= 14 returns a
-    ClientConnection, which has no `.closed`; `.state` works on 12 through 17."""
-    return ws is not None and getattr(ws, "state", None) is _WSState.OPEN
+    ClientConnection, which has no `.closed`; `.state` works on 12 through 17.
+    Compare by value/name rather than identity so websockets 12-13 legacy State
+    enums match websockets.protocol.State.OPEN."""
+    if ws is None:
+        return False
+    state = getattr(ws, "state", None)
+    return state == _WSState.OPEN or getattr(state, "name", None) == "OPEN"
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +87,12 @@ class TunnelClient:
         """Read messages from tunnel server and proxy to localhost."""
         try:
             async for message in self._ws:
-                msg = json.loads(message)
+                try:
+                    msg = json.loads(message)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if not isinstance(msg, dict):
+                    continue
                 msg_type = msg.get("type", "")
 
                 if msg_type == "http.request":
@@ -96,21 +106,38 @@ class TunnelClient:
                 logger.warning("Tunnel connection lost, reconnecting...")
                 await self._reconnect()
 
+    @staticmethod
+    def _strip_prefix(path: str, prefix: str) -> Optional[str]:
+        if path == prefix:
+            return "/"
+        if path.startswith(prefix + "/"):
+            return path[len(prefix):]
+        if path.startswith(prefix + "?"):
+            return "/" + path[len(prefix):]
+        return None
+
     def _resolve_local_url(self, path: str, scheme: str = "http") -> str:
         """Route request to the correct local port based on path prefix.
 
         Path-based routing:
-          /screenshare/...  →  localhost:{screenshare_port}/...
-          /ui/...           →  localhost:{local_port}/...
-          /...              →  localhost:{local_port}/...  (default)
+          /screenshare/...  →  127.0.0.1:{screenshare_port}/...
+          /ui/...           →  127.0.0.1:{local_port}/...
+          /...              →  127.0.0.1:{local_port}/...  (default)
         """
-        if path.startswith("/screenshare") and self.screenshare_port:
-            local_path = path[len("/screenshare"):] or "/"
-            return f"{scheme}://localhost:{self.screenshare_port}{local_path}"
-        if path.startswith("/ui"):
-            local_path = path[len("/ui"):] or "/"
-            return f"{scheme}://localhost:{self.local_port}{local_path}"
-        return f"{scheme}://localhost:{self.local_port}{path}"
+        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+            raise ValueError("Invalid tunnel request path")
+        path_only = path.split("?", 1)[0]
+        if "@" in path_only or "\\" in path_only:
+            raise ValueError("Invalid characters in tunnel request path")
+
+        if self.screenshare_port:
+            stripped = self._strip_prefix(path, "/screenshare")
+            if stripped is not None:
+                return f"{scheme}://127.0.0.1:{int(self.screenshare_port)}{stripped}"
+        stripped = self._strip_prefix(path, "/ui")
+        if stripped is not None:
+            return f"{scheme}://127.0.0.1:{int(self.local_port)}{stripped}"
+        return f"{scheme}://127.0.0.1:{int(self.local_port)}{path}"
 
     async def _handle_http_request(self, msg: dict):
         """Forward HTTP request to localhost and return response."""
@@ -121,7 +148,24 @@ class TunnelClient:
         headers = _forward_headers(payload.get("headers", {}))
         body = _decode_request_body(payload)
 
-        local_url = self._resolve_local_url(path)
+        try:
+            local_url = self._resolve_local_url(path)
+        except ValueError as e:
+            if _ws_is_open(self._ws):
+                try:
+                    await self._ws.send(json.dumps({
+                        "type": "http.response",
+                        "request_id": request_id,
+                        "payload": {
+                            "request_id": request_id,
+                            "status": 400,
+                            "headers": {"Content-Type": "text/plain"},
+                            "body": str(e),
+                        },
+                    }))
+                except Exception:
+                    pass
+            return
 
         try:
             # Binary mode: auto_decompress=False passes the local server's bytes
@@ -129,9 +173,11 @@ class TunnelClient:
             # The server marks requests with body_encoding="base64" when it
             # accepts base64 responses; an older server gets the legacy text.
             binary = payload.get("body_encoding") == "base64"
-            async with aiohttp.ClientSession(auto_decompress=not binary) as session:
+            timeout = aiohttp.ClientTimeout(total=30)
+            async with aiohttp.ClientSession(auto_decompress=not binary, timeout=timeout) as session:
                 async with session.request(method, local_url, headers=headers,
-                                           data=body if body else None) as resp:
+                                           data=body if body else None,
+                                           allow_redirects=False) as resp:
                     resp_headers = {k: v for k, v in resp.headers.items()}
                     out = {"request_id": request_id, "status": resp.status, "headers": resp_headers}
                     if binary:
@@ -145,19 +191,24 @@ class TunnelClient:
                         "request_id": request_id,
                         "payload": out,
                     }
-                    await self._ws.send(json.dumps(response))
+                    if _ws_is_open(self._ws):
+                        await self._ws.send(json.dumps(response))
         except Exception as e:
-            response = {
-                "type": "http.response",
-                "request_id": request_id,
-                "payload": {
-                    "request_id": request_id,
-                    "status": 502,
-                    "headers": {"Content-Type": "text/plain"},
-                    "body": f"Local server error: {e}",
-                },
-            }
-            await self._ws.send(json.dumps(response))
+            if _ws_is_open(self._ws):
+                try:
+                    response = {
+                        "type": "http.response",
+                        "request_id": request_id,
+                        "payload": {
+                            "request_id": request_id,
+                            "status": 502,
+                            "headers": {"Content-Type": "text/plain"},
+                            "body": f"Local server error: {e}",
+                        },
+                    }
+                    await self._ws.send(json.dumps(response))
+                except Exception:
+                    pass
 
     async def _handle_ws_open(self, msg: dict):
         """Forward WebSocket connection to localhost."""
@@ -206,6 +257,8 @@ class TunnelClient:
         delays = [1, 2, 4, 8, 16]
         for delay in delays:
             await asyncio.sleep(delay)
+            if not self._running:
+                return
             try:
                 await self.connect()
                 return
