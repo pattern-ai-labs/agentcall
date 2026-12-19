@@ -1,7 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentCall Voice Agent</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -36,8 +37,8 @@
   }
 
   .icon { font-size: 48px; }
-  .name { color: #888; font-size: 16px; margin-bottom: 8px; }
-  .status { color: #555; font-size: 12px; text-transform: uppercase; letter-spacing: 1.5px; }
+  .name { color: #b5b5b5; font-size: 16px; margin-bottom: 8px; }
+  .status { color: #9a9a9a; font-size: 12px; text-transform: uppercase; letter-spacing: 1.5px; }
   .status.active { color: #22c55e; }
   .status.error { color: #ef4444; }
 
@@ -117,6 +118,10 @@ const audioPlayer = new AgentCallAudio({
       ringEl.className = 'ring mic-active';
       statusEl.textContent = 'Listening';
       statusEl.className = 'status active';
+    } else {
+      ringEl.className = 'ring';
+      statusEl.textContent = 'Idle';
+      statusEl.className = 'status';
     }
   },
   onInterrupted: (info) => {
@@ -132,26 +137,39 @@ const audioPlayer = new AgentCallAudio({
 // Must run on page load — no button clicks allowed (the rendering environment can't click).
 
 let micStream = null;
+// Keep strong references so Chromium doesn't GC the ScriptProcessorNode mid-call.
+let micAudioCtx = null;
+let micSource = null;
+let micProcessor = null;
 
 async function startMic() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    ringEl.className = 'ring error';
+    statusEl.textContent = 'Mic unavailable in this browser context';
+    statusEl.className = 'status error';
+    iconEl.textContent = '🚫';
+    return;
+  }
   try {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
 
-    // Mic is live — meeting audio is now available.
-    ringEl.className = 'ring mic-active';
-    statusEl.textContent = 'Listening';
-    statusEl.className = 'status active';
+    // Mic is live — meeting audio is now available. Don't overwrite active playback UI.
+    if (!audioPlayer.isPlaying()) {
+      ringEl.className = 'ring mic-active';
+      statusEl.textContent = 'Listening';
+      statusEl.className = 'status active';
+    }
     iconEl.textContent = '🎙️';
 
     // EXAMPLE: Process mic audio with your voice agent.
     // The code below shows how to access the raw audio stream.
     // Replace this with your STT → LLM → TTS pipeline.
 
-    const audioCtx = new AudioContext({ sampleRate: 16000 });
-    const source = audioCtx.createMediaStreamSource(micStream);
-    const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+    micAudioCtx = new AudioContext({ sampleRate: 16000 });
+    micSource = micAudioCtx.createMediaStreamSource(micStream);
+    micProcessor = micAudioCtx.createScriptProcessor(4096, 1, 1);
 
-    processor.onaudioprocess = (e) => {
+    micProcessor.onaudioprocess = (e) => {
       // Raw audio samples from the meeting (16kHz Float32Array).
       // Feed this to your STT engine, OpenAI Realtime API, etc.
       // const samples = e.inputBuffer.getChannelData(0);
@@ -168,8 +186,8 @@ async function startMic() {
       }
     };
 
-    source.connect(processor);
-    processor.connect(audioCtx.destination);
+    micSource.connect(micProcessor);
+    micProcessor.connect(micAudioCtx.destination);
 
   } catch (err) {
     // Mic failed — show error.
@@ -180,6 +198,13 @@ async function startMic() {
   }
 }
 
+window.addEventListener('beforeunload', () => {
+  if (micProcessor) { try { micProcessor.disconnect(); } catch {} }
+  if (micSource) { try { micSource.disconnect(); } catch {} }
+  if (micAudioCtx) { try { micAudioCtx.close(); } catch {} }
+  if (micStream) { micStream.getTracks().forEach((t) => t.stop()); }
+});
+
 // Start mic immediately on page load.
 startMic();
 
@@ -188,16 +213,19 @@ const wsURL = params.get('ws');
 if (wsURL) {
   ws = new WebSocket(wsURL);
   ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
 
     // Handle audio playback + clear.
     audioPlayer.handleEvent(msg);
 
     // Handle voice state (if collaborative mode).
     const eventType = msg.event || msg.type;
-    if (eventType === 'voice.state' && msg.state) {
+    if (eventType === 'voice.state' && typeof msg.state === 'string') {
       // Ignore server's listening reset if audio is still playing
       if (msg.state === 'listening' && audioPlayer.isPlaying()) return;
+      if (audioPlayer.interrupted && (msg.state === 'speaking' || msg.state === 'listening')) return;
       statusEl.textContent = msg.state.replace(/_/g, ' ');
     }
   };

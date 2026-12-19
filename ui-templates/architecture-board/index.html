@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentCall Architecture Board</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0b1020;
+    color: #eef2ff;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 36px 48px;
+    gap: 24px;
+  }
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    border-bottom: 1px solid #24304f;
+    padding-bottom: 16px;
+  }
+  h1 { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; color: #f8fafc; }
+  .slide-num { font-size: 20px; color: #94a3b8; font-weight: 500; }
+  .subtitle { font-size: 24px; color: #cbd5e1; line-height: 1.4; }
+  .nodes {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 18px;
+    margin-top: 8px;
+  }
+  .node {
+    background: #141d38;
+    border: 2px solid #334155;
+    border-radius: 12px;
+    padding: 18px 24px;
+    min-width: 200px;
+  }
+  .node.active {
+    border-color: #38bdf8;
+    background: #162747;
+  }
+  .node-label { font-size: 22px; font-weight: 600; color: #f8fafc; }
+  .node-detail { font-size: 16px; color: #94a3b8; margin-top: 6px; }
+  .arrow { font-size: 28px; color: #64748b; user-select: none; }
+  .bullets {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 8px;
+  }
+  .bullets li {
+    font-size: 24px;
+    color: #e2e8f0;
+    padding-left: 24px;
+    position: relative;
+    line-height: 1.4;
+  }
+  .bullets li::before {
+    content: ">";
+    position: absolute;
+    left: 0;
+    color: #38bdf8;
+    font-weight: 700;
+  }
+</style>
+</head>
+<body>
+<div class="top">
+  <h1 id="title">Architecture Overview</h1>
+  <div class="slide-num" id="slide-num"></div>
+</div>
+<div class="subtitle" id="subtitle">Waiting for state.json...</div>
+<div class="nodes" id="nodes"></div>
+<ul class="bullets" id="bullets"></ul>
+<script>
+// Screenshare template for architecture walkthroughs and technical slides.
+// Polls relative `state.json` every 2s:
+// {
+//   "title": "Request Flow",
+//   "slide": "2 / 5",
+//   "subtitle": "How events reach the coding agent",
+//   "nodes": [
+//     { "label": "Meeting Bot", "detail": "Audio + STT" },
+//     { "label": "MCP Server", "detail": "stdio JSON-RPC", "active": true },
+//     { "label": "Coding Agent", "detail": "Local workspace" }
+//   ],
+//   "bullets": [
+//     "No shell pipes or FIFO setup required",
+//     "Auto-cleans up the call if stdio closes"
+//   ]
+// }
+const titleEl = document.getElementById('title');
+const slideEl = document.getElementById('slide-num');
+const subtitleEl = document.getElementById('subtitle');
+const nodesEl = document.getElementById('nodes');
+const bulletsEl = document.getElementById('bullets');
+
+let lastRaw = '';
+
+function render(state) {
+  titleEl.textContent = state.title || 'Architecture Overview';
+  slideEl.textContent = state.slide || '';
+  subtitleEl.textContent = state.subtitle || '';
+
+  nodesEl.textContent = '';
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  nodes.forEach((n, idx) => {
+    const card = document.createElement('div');
+    card.className = 'node' + (n.active ? ' active' : '');
+    const label = document.createElement('div');
+    label.className = 'node-label';
+    label.textContent = n.label || '';
+    card.appendChild(label);
+    if (n.detail) {
+      const detail = document.createElement('div');
+      detail.className = 'node-detail';
+      detail.textContent = n.detail;
+      card.appendChild(detail);
+    }
+    nodesEl.appendChild(card);
+    if (idx < nodes.length - 1) {
+      const arrow = document.createElement('div');
+      arrow.className = 'arrow';
+      arrow.textContent = '->';
+      nodesEl.appendChild(arrow);
+    }
+  });
+
+  bulletsEl.textContent = '';
+  const bullets = Array.isArray(state.bullets) ? state.bullets : [];
+  for (const text of bullets) {
+    const li = document.createElement('li');
+    li.textContent = String(text);
+    bulletsEl.appendChild(li);
+  }
+}
+
+async function poll() {
+  try {
+    const res = await fetch('state.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return;
+    const raw = await res.text();
+    if (raw === lastRaw) return;
+    lastRaw = raw;
+    const state = JSON.parse(raw);
+    if (state && typeof state === 'object') render(state);
+  } catch { /* retry next tick */ }
+}
+
+setInterval(poll, 2000);
+poll();
+</script>
+</body>
+</html>

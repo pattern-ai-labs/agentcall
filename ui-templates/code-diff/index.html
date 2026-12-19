@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentCall Code Diff Viewer</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d1117;
+    color: #e6edf3;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 18px 28px;
+    background: #161b22;
+    border-bottom: 1px solid #30363d;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  .title { font-size: 24px; font-weight: 600; color: #f0f6fc; }
+  .file-path { font-size: 18px; color: #8b949e; margin-top: 4px; font-family: ui-monospace, monospace; }
+  .badge {
+    font-size: 15px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: #21262d;
+    color: #79c0ff;
+    border: 1px solid #30363d;
+  }
+  .diff-container {
+    flex: 1;
+    padding: 16px 28px;
+    overflow-y: auto;
+    font-size: 20px;
+    line-height: 1.55;
+  }
+  .line {
+    display: grid;
+    grid-template-columns: 64px 24px 1fr;
+    padding: 2px 10px;
+    border-radius: 4px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .line.add { background: rgba(46, 160, 67, 0.22); color: #aff5b4; }
+  .line.del { background: rgba(248, 81, 73, 0.22); color: #ffdcd7; }
+  .line.hunk { background: rgba(56, 139, 253, 0.18); color: #79c0ff; margin-top: 8px; }
+  .line.highlight { outline: 2px solid #f0883e; background: rgba(240, 136, 62, 0.16); }
+  .ln { color: #8b949e; user-select: none; text-align: right; padding-right: 12px; }
+  .footer {
+    padding: 12px 28px;
+    background: #161b22;
+    border-top: 1px solid #30363d;
+    color: #c9d1d9;
+    font-family: system-ui, sans-serif;
+    font-size: 18px;
+    min-height: 48px;
+  }
+</style>
+</head>
+<body>
+<div class="header">
+  <div>
+    <div class="title" id="title">Code Walkthrough</div>
+    <div class="file-path" id="file-path">Waiting for state.json...</div>
+  </div>
+  <div class="badge" id="badge">READY</div>
+</div>
+<div class="diff-container" id="diff"></div>
+<div class="footer" id="note"></div>
+<script>
+// Screenshare template for live code/PR walkthroughs.
+// Polls relative `state.json` every 2s:
+// {
+//   "title": "Fix tunnel SSRF",
+//   "file": "scripts/python/tunnel.py",
+//   "badge": "+12 -4",
+//   "highlight_line": 108,
+//   "note": "Enforcing strict leading slash and segment boundaries.",
+//   "lines": [
+//     { "num": 106, "type": "ctx", "text": "def _resolve_local_url(self, path):" },
+//     { "num": 107, "type": "del", "text": "return f\"http://localhost:{port}{path}\"" },
+//     { "num": 108, "type": "add", "text": "return f\"http://127.0.0.1:{port}{stripped}\"" }
+//   ]
+// }
+const titleEl = document.getElementById('title');
+const fileEl = document.getElementById('file-path');
+const badgeEl = document.getElementById('badge');
+const diffEl = document.getElementById('diff');
+const noteEl = document.getElementById('note');
+
+let lastRaw = '';
+
+function render(state) {
+  titleEl.textContent = state.title || 'Code Walkthrough';
+  fileEl.textContent = state.file || '';
+  badgeEl.textContent = state.badge || 'DIFF';
+  noteEl.textContent = state.note || '';
+
+  const hl = state.highlight_line;
+  const lines = Array.isArray(state.lines) ? state.lines : [];
+  diffEl.textContent = '';
+
+  let highlightedNode = null;
+  for (const item of lines) {
+    const row = document.createElement('div');
+    const kind = ['add', 'del', 'hunk', 'ctx'].includes(item.type) ? item.type : 'ctx';
+    row.className = 'line ' + kind + (hl !== undefined && item.num === hl ? ' highlight' : '');
+
+    const ln = document.createElement('span');
+    ln.className = 'ln';
+    ln.textContent = item.num !== undefined && item.num !== null ? String(item.num) : '';
+
+    const sigil = document.createElement('span');
+    sigil.textContent = kind === 'add' ? '+' : (kind === 'del' ? '-' : (kind === 'hunk' ? '@' : ' '));
+
+    const code = document.createElement('span');
+    code.textContent = typeof item.text === 'string' ? item.text : '';
+
+    row.appendChild(ln);
+    row.appendChild(sigil);
+    row.appendChild(code);
+    diffEl.appendChild(row);
+    if (hl !== undefined && item.num === hl) highlightedNode = row;
+  }
+  if (highlightedNode) {
+    highlightedNode.scrollIntoView({ block: 'center' });
+  }
+}
+
+async function poll() {
+  try {
+    const res = await fetch('state.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return;
+    const raw = await res.text();
+    if (raw === lastRaw) return;
+    lastRaw = raw;
+    const state = JSON.parse(raw);
+    if (state && typeof state === 'object') render(state);
+  } catch { /* retry next tick */ }
+}
+
+setInterval(poll, 2000);
+poll();
+</script>
+</body>
+</html>

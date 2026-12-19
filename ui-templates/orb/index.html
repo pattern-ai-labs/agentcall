@@ -1,16 +1,17 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentCall Orb</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body { background: #000; display: flex; align-items: center; justify-content: center; height: 100vh; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; }
   .container { text-align: center; }
-  canvas { display: block; margin: 0 auto; }
+  canvas { display: block; margin: 0 auto; max-width: 70vmin; max-height: 70vmin; }
   .name { color: #e0e0e0; font-size: 22px; font-weight: 500; margin-top: 16px; letter-spacing: 0.5px; }
-  .status { color: #666; font-size: 15px; margin-top: 10px; text-transform: uppercase; letter-spacing: 1.5px; }
-  #tasks { margin-top: 14px; font-size: 13px; color: #777; line-height: 1.7; }
+  .status { color: #9a9a9a; font-size: 15px; margin-top: 10px; text-transform: uppercase; letter-spacing: 1.5px; }
+  #tasks { margin-top: 14px; font-size: 13px; color: #9a9a9a; line-height: 1.7; }
   #tasks div { opacity: 1; transition: opacity 400ms ease; padding: 1px 0; }
   #tasks div.fading { opacity: 0; }
 </style>
@@ -54,7 +55,10 @@ function getColor() {
   return colors[state] || colors.idle;
 }
 
+let rafId = null;
+
 function draw() {
+  rafId = null;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const cx = canvas.width / 2;
   const cy = canvas.height / 2;
@@ -81,10 +85,16 @@ function draw() {
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   ctx.fill();
 
-  phase += 0.03;
+  phase = (phase + 0.03) % (Math.PI * 2);
   audioLevel *= 0.95;
-  requestAnimationFrame(draw);
+  if (!document.hidden) {
+    rafId = requestAnimationFrame(draw);
+  }
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && rafId === null) rafId = requestAnimationFrame(draw);
+});
 
 draw();
 
@@ -124,8 +134,10 @@ const audioPlayer = new AgentCallAudio({
 if (wsURL) {
   ws = new WebSocket(wsURL);
   ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-    if (msg.event === 'voice.state' || msg.type === 'voice.state') {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
+    if ((msg.event === 'voice.state' || msg.type === 'voice.state') && typeof msg.state === 'string') {
       const newState = msg.state || 'listening';
       // Ignore server's listening reset if audio is still playing
       if (newState === 'listening' && audioPlayer.isPlaying()) return;
