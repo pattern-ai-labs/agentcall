@@ -24,7 +24,7 @@ function parseArgs() {
     template: '',
     webpageURL: '',
     screenshareURL: '',
-    transcription: false,
+    transcription: true,
     triggerWords: '',
     context: '',
     voice: '',
@@ -46,6 +46,7 @@ function parseArgs() {
     else if (arg === '--webpage-url') opts.webpageURL = args[++i];
     else if (arg === '--screenshare-url') opts.screenshareURL = args[++i];
     else if (arg === '--transcription') opts.transcription = true;
+    else if (arg === '--no-transcription') opts.transcription = false;
     else if (arg === '--trigger-words') opts.triggerWords = args[++i];
     else if (arg === '--context') opts.context = args[++i];
     else if (arg === '--voice') opts.voice = args[++i];
