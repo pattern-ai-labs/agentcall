@@ -130,6 +130,17 @@ Tell your agent: *"Join this meeting: https://meet.google.com/abc-def-ghi"*
 - **Chat I/O** — send URLs, code, text that's hard to speak
 - **API key persistence** — saved to `~/.agentcall/config.json`, asked once
 
+## Transcript export
+
+A bridge `--output` file is JSONL. To turn it into a readable transcript:
+
+```bash
+python scripts/python/transcript.py meeting-events.jsonl --format markdown --output meeting.md
+node scripts/node/transcript.js meeting-events.jsonl --bot-name Juno --output meeting.txt
+```
+
+The exporter keeps `user.message`, `transcript.final` and `voice.text` lines, prints to stdout by default, and labels the bot's lines with `--bot-name` (default `Bot`).
+
 ## Agent Frameworks
 
 Works with any agent that can spawn a subprocess and read stdout:
