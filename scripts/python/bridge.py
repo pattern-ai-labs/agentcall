@@ -313,8 +313,8 @@ _config_path = Path.home() / ".agentcall" / "config.json"
 _config = {}
 if _config_path.exists():
     try:
-        _config = json.loads(_config_path.read_text())
-    except (json.JSONDecodeError, OSError):
+        _config = json.loads(_config_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
         pass
 
 API_BASE = os.environ.get("AGENTCALL_API_URL", "") or _config.get("api_url", "") or "https://api.agentcall.dev"
@@ -609,6 +609,7 @@ class APIClient:
     def __init__(self):
         self.session: Optional[aiohttp.ClientSession] = None
         self.ws: Optional[Any] = None
+        self.left = False  # the agent asked to leave
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self.session is None or self.session.closed:
@@ -709,6 +710,28 @@ class APIClient:
                     return False
                 if _log_retry(attempt):
                     emit_err(f"Reconnect attempt {attempt} failed: {e}")
+
+    async def make_sure_call_ended(self, call_id: str):
+        """After "leave". The bot normally leaves at once (up to 15 s if chat is still waiting), but the command is
+        lost if we were offline or the bot wasn't connected yet, and an open call costs money: then end it ourselves."""
+        waited = attempt = 0
+        while True:
+            active, reason = await self.check_call_active(call_id)
+            if not active and reason != "api_unreachable":
+                return
+            if active and waited >= 20:
+                try:
+                    session = await self._get_session()
+                    async with session.delete(f"{API_BASE}/v1/calls/{call_id}", timeout=aiohttp.ClientTimeout(total=10)):
+                        pass
+                except Exception as e:
+                    emit_err(f"Ending the call failed: {e}")
+            if not active and _log_retry(attempt):
+                emit_err("Can't reach AgentCall to end the call, trying again...")
+            delay = 1 if active else _retry_delay(attempt)
+            attempt += 0 if active else 1
+            waited += delay
+            await asyncio.sleep(delay)
 
     async def send(self, command: dict):
         """Send with automatic retry on transient errors (e.g. WS reconnect window).
@@ -825,6 +848,8 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
             try:
                 cmd = json.loads(line.strip())
             except json.JSONDecodeError:
+                continue
+            if not isinstance(cmd, dict):
                 continue
 
             command = _stdin_command_name(cmd)
@@ -950,6 +975,7 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
                 await client.send({
                     "type": "meeting.leave",
                 })
+                client.left = True
                 done_event.set()
             else:
                 _emit_command_error(command or "<missing>", "unknown bridge stdin command", request_id)
@@ -1027,9 +1053,13 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
     try:
         ws = await client.connect_ws(call_id)
     except Exception as e:
-        emit({"event": "error", "message": f"WebSocket connection failed: {e}"})
-        await client.close()
-        return
+        # The call is already open: keep trying, like after a network drop.
+        emit_err(f"WebSocket connection failed: {e}")
+        if not await client.reconnect_ws(call_id):
+            emit({"event": "call.ended", "reason": "connection_lost"})
+            await client.close()
+            return
+        ws = client.ws
 
     emit_err("WebSocket connected")
 
@@ -1067,6 +1097,12 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
     stdin_task = asyncio.create_task(read_stdin(
         client, done, batch_queue, barge_in, sent_chats, gate_raise_hand,
         collaborative=bool(collaborative), realtime=realtime is not None))
+
+    async def stop_reading_when_done():  # don't wait for the next event after "leave"
+        await done.wait()
+        if client.ws:
+            await client.ws.close()
+    stop_task = asyncio.create_task(stop_reading_when_done())
 
     # ── Periodic batch timeout (safety net) ──
     # If a multi-sentence batch hasn't completed in 60s — e.g., backend's
@@ -1370,6 +1406,8 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                 ws = client.ws
                 emit_err("Resuming event stream")
                 continue
+            elif done.is_set():  # the agent left meanwhile
+                break
             else:
                 emit({"event": "call.ended", "reason": "connection_lost"})
                 emit_err("WebSocket reconnection failed — call ended")
@@ -1381,6 +1419,9 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
 
     # ── Cleanup ──
     await vad.flush()
+    if client.left:
+        await client.make_sure_call_ended(call_id)
+    stop_task.cancel()
     stdin_task.cancel()
     batch_timeout_task.cancel()
     await client.close()

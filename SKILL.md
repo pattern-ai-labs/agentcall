@@ -271,8 +271,8 @@ Agent controls screenshare dynamically during the call:
 - `screenshare.stop` — stop sharing: `{"command": "screenshare.stop"}`
 - `screenshare.swap` — atomically swap to a different page: `{"command": "screenshare.swap", "port": 3002}` or `{"command": "screenshare.swap", "url": "https://..."}`. Use this instead of stop+start when changing what's shared during a call — it serializes the stop and waits for FirstCall to confirm before starting the new share, which avoids races and the "old content keeps showing" bug.
 
-Requires: `--port` AND `--screenshare-port` (local), or `--webpage-url` AND
-`--screenshare-url` (public, no tunnel).
+Each of the two can be local (`--port`, `--screenshare-port`) or public (`--webpage-url`,
+`--screenshare-url`). A public avatar with a local screenshare works too.
 
 **IMPORTANT — screenshare is a live, agent-controlled canvas:**
 Once loaded, the screenshare page cannot be clicked, scrolled, or typed into by
@@ -357,7 +357,7 @@ For webpage modes, AgentCall creates a secure tunnel from the cloud to your loca
 
 You do NOT need to expose your machine to the internet. The tunnel handles it.
 When using `--template`, the bridge starts a local server and tunnel automatically — no manual setup.
-When using `--webpage-url` (public URL), no tunnel is needed — FirstCall loads it directly.
+When using `--webpage-url` (public URL), no tunnel is needed for that page — FirstCall loads it directly. Local screenshare content still goes through the tunnel.
 
 **Port conflicts:** Before starting a local server on a specific port, verify it's available: `lsof -i :PORT`. If another process (e.g., Node.js on port 3000) is already bound, the tunnel will proxy to the wrong server, causing unexpected 404 errors. Use a different port or use `--template` which auto-selects a free port.
 

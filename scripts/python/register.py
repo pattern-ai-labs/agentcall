@@ -33,8 +33,8 @@ def api_url() -> str:
         return os.environ["AGENTCALL_API_URL"]
     if CONFIG_PATH.exists():
         try:
-            return json.loads(CONFIG_PATH.read_text()).get("api_url") or DEFAULT_API_URL
-        except (json.JSONDecodeError, OSError):
+            return json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("api_url") or DEFAULT_API_URL
+        except (ValueError, AttributeError, OSError):
             pass
     return DEFAULT_API_URL
 
@@ -101,11 +101,18 @@ def _save_key(key):
     cfg = {}
     if CONFIG_PATH.exists():
         try:
-            cfg = json.loads(CONFIG_PATH.read_text())
-        except (json.JSONDecodeError, OSError):
+            loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            cfg = loaded if isinstance(loaded, dict) else {}
+        except (ValueError, OSError):
             cfg = {}
     cfg["api_key"] = key
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2))
+    # The key is only for this user. (Windows ignores these modes; the home folder is private there.)
+    with open(os.open(CONFIG_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(json.dumps(cfg, indent=2))
+    try:
+        os.chmod(CONFIG_PATH, 0o600)  # a file from an earlier version
+    except OSError:
+        pass
 
 
 def default_key_name():

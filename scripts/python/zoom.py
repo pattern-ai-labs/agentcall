@@ -48,8 +48,8 @@ HINTS = {
 def _config() -> dict:
     if CONFIG_PATH.exists():
         try:
-            return json.loads(CONFIG_PATH.read_text())
-        except (json.JSONDecodeError, OSError):
+            return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
             pass
     return {}
 

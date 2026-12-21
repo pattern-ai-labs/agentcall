@@ -81,6 +81,7 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import aiohttp
 import websockets
@@ -376,8 +377,8 @@ _config_path = Path.home() / ".agentcall" / "config.json"
 _config = {}
 if _config_path.exists():
     try:
-        _config = json.loads(_config_path.read_text())
-    except (json.JSONDecodeError, OSError):
+        _config = json.loads(_config_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
         pass
 
 API_BASE = os.environ.get("AGENTCALL_API_URL", "") or _config.get("api_url", "") or "https://api.agentcall.dev"
@@ -734,6 +735,7 @@ class APIClient:
     def __init__(self):
         self.session: Optional[aiohttp.ClientSession] = None
         self.ws: Optional[Any] = None
+        self.left = False  # the agent asked to leave
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self.session is None or self.session.closed:
@@ -846,6 +848,28 @@ class APIClient:
                 if _log_retry(attempt):
                     emit_err(f"Reconnect attempt {attempt} failed: {e}")
 
+    async def make_sure_call_ended(self, call_id: str):
+        """After "leave". The bot normally leaves at once (up to 15 s if chat is still waiting), but the command is
+        lost if we were offline or the bot wasn't connected yet, and an open call costs money: then end it ourselves."""
+        waited = attempt = 0
+        while True:
+            active, reason = await self.check_call_active(call_id)
+            if not active and reason != "api_unreachable":
+                return
+            if active and waited >= 20:
+                try:
+                    session = await self._get_session()
+                    async with session.delete(f"{API_BASE}/v1/calls/{call_id}", timeout=aiohttp.ClientTimeout(total=10)):
+                        pass
+                except Exception as e:
+                    emit_err(f"Ending the call failed: {e}")
+            if not active and _log_retry(attempt):
+                emit_err("Can't reach AgentCall to end the call, trying again...")
+            delay = 1 if active else _retry_delay(attempt)
+            attempt += 0 if active else 1
+            waited += delay
+            await asyncio.sleep(delay)
+
     async def send(self, command: dict):
         """Send with automatic retry on transient errors (e.g. WS reconnect window).
         Retries up to 3 times with exponential backoff. Logs drop to stderr if all fail."""
@@ -904,7 +928,7 @@ class TemplateServer:
         index_path = os.path.join(self.template_dir, "index.html")
         if not os.path.exists(index_path):
             return web.Response(status=404, text="Template not found")
-        with open(index_path, "r") as f:
+        with open(index_path, "r", encoding="utf-8") as f:
             html = f.read()
         return web.Response(text=html, content_type="text/html")
 
@@ -912,7 +936,7 @@ class TemplateServer:
         """Serve the shared agentcall-audio.js file."""
         from aiohttp import web
         if os.path.exists(self.shared_js_path):
-            with open(self.shared_js_path, "r") as f:
+            with open(self.shared_js_path, "r", encoding="utf-8") as f:
                 return web.Response(text=f.read(), content_type="application/javascript")
         return web.Response(status=404)
 
@@ -927,7 +951,7 @@ class TemplateServer:
         filename = request.match_info.get("filename", "")
         filepath = os.path.realpath(os.path.join(self.template_dir, filename))
         # Prevent path traversal — file must be inside template directory
-        if not filepath.startswith(os.path.realpath(self.template_dir)):
+        if not filepath.startswith(os.path.realpath(self.template_dir) + os.sep):
             return web.Response(status=403, text="Forbidden")
         if os.path.exists(filepath) and os.path.isfile(filepath):
             return web.FileResponse(filepath)
@@ -980,6 +1004,43 @@ async def start_template_server(template_name: str):
 # describing the body as it was before the tunnel re-encoded it.
 _TUNNEL_SKIP_REQUEST_HEADERS = {"host", "content-length", "connection", "keep-alive", "transfer-encoding",
                                 "te", "trailer", "upgrade", "proxy-authorization", "proxy-authenticate"}
+
+
+def _strip_prefix(path: str, prefix: str) -> Optional[str]:
+    """Path inside the local server for /ui, /ui/... or /ui?...; None if it only looks similar (/ui@x, /ui5)."""
+    if path == prefix or path[len(prefix):len(prefix) + 1] in ("/", "?") and path.startswith(prefix):
+        rest = path[len(prefix):]
+        return rest if rest.startswith("/") else "/" + rest
+    return None
+
+
+# AgentCall gives up on a page request after 30 s too.
+_LOCAL_TIMEOUT = aiohttp.ClientTimeout(total=30)
+
+
+def _next_on_same_server(resp, url) -> Optional[str]:
+    """Where a redirect leads, if it stays on the same local server; None = let the browser handle it."""
+    location = resp.headers.get("Location", "")
+    if resp.status not in (301, 302, 303, 307, 308) or not location:
+        return None
+    here, to = urlsplit(url), urlsplit(urljoin(url, location))
+    if to.scheme != here.scheme or to.port != here.port or to.hostname not in ("localhost", "127.0.0.1", "::1"):
+        return None
+    return urlunsplit((here.scheme, here.netloc, to.path or "/", to.query, ""))
+
+
+async def _fetch_local(session, method: str, url: str, headers: dict, body):
+    """Response of the local server. Redirects are followed on that server only."""
+    for _ in range(5):
+        resp = await session.request(method, url, headers=headers, data=body if body else None, allow_redirects=False)
+        target = _next_on_same_server(resp, url)
+        if not target:
+            return resp
+        resp.release()
+        url = target
+        if method != "HEAD" and resp.status in (301, 302, 303):  # like a browser after a form
+            method, body = "GET", None
+    raise ValueError("too many redirects")
 
 
 class BridgeTunnelClient:
@@ -1047,16 +1108,15 @@ class BridgeTunnelClient:
 
     def _resolve_local_url(self, path: str) -> str:
         """Route to correct local port based on path prefix."""
-        if path.startswith("/screenshare") and self.screenshare_port:
-            local_path = path[len("/screenshare"):] or "/"
-            return f"http://localhost:{self.screenshare_port}{local_path}"
-        if path.startswith("/webpage") and self.webpage_port:
-            local_path = path[len("/webpage"):] or "/"
-            return f"http://localhost:{self.webpage_port}{local_path}"
-        if path.startswith("/ui"):
-            local_path = path[len("/ui"):] or "/"
-            return f"http://localhost:{self.ui_port}{local_path}"
-        return f"http://localhost:{self.ui_port}{path}"
+        shared = _strip_prefix(path, "/screenshare")
+        if shared and self.screenshare_port:
+            return f"http://localhost:{self.screenshare_port}{shared}"
+        opened = _strip_prefix(path, "/webpage")
+        if opened and self.webpage_port:
+            return f"http://localhost:{self.webpage_port}{opened}"
+        if not self.ui_port:
+            return ""  # a public page: only what the agent shares comes from here
+        return f"http://localhost:{self.ui_port}{_strip_prefix(path, '/ui') or '/' + path.lstrip('/')}"
 
     async def _read_loop(self, ws):
         try:
@@ -1096,9 +1156,10 @@ class BridgeTunnelClient:
         try:
             # Binary mode: auto_decompress=False passes the local server's bytes
             # through untouched, so Content-Encoding stays true for the browser.
-            async with aiohttp.ClientSession(auto_decompress=not binary) as session:
-                async with session.request(method, local_url, headers=headers,
-                                           data=body if body else None) as resp:
+            if not local_url:
+                raise ValueError("no page is served here")
+            async with aiohttp.ClientSession(auto_decompress=not binary, timeout=_LOCAL_TIMEOUT) as session:
+                async with await _fetch_local(session, method, local_url, headers, body) as resp:
                     resp_headers = {k: v for k, v in resp.headers.items()}
                     out = {"request_id": request_id, "status": resp.status, "headers": resp_headers}
                     if binary:
@@ -1158,7 +1219,7 @@ async def _screenshare_command(command: str, cmd: dict, client: "APIClient", tun
             # Pre-flight: confirm something is actually listening locally.
             # Catches the "white screen" failure mode where the agent forgot
             # to start its HTTP server, or killed it before sending start.
-            if not _is_port_reachable("127.0.0.1", port):
+            if not _is_port_reachable("localhost", port):
                 emit({"event": "screenshare.error",
                       "message": f"localhost:{port} is not reachable. Is your local server running?"})
                 return
@@ -1204,7 +1265,7 @@ async def _screenshare_command(command: str, cmd: dict, client: "APIClient", tun
             return
         # Pre-flight check on new local port
         if new_port and tunnel_client and tunnel_base_url:
-            if not _is_port_reachable("127.0.0.1", new_port):
+            if not _is_port_reachable("localhost", new_port):
                 emit({"event": "screenshare.error",
                       "message": f"localhost:{new_port} is not reachable. Is your local server running?"})
                 return
@@ -1259,7 +1320,7 @@ async def _reshare_after_drop(client: "APIClient", tunnel_client, tunnel_base_ur
         if done.is_set() or not (state.active and state.port) or state.starts != starts:
             return  # the agent stopped it or shared something else meanwhile
         port = state.port
-        if not _is_port_reachable("127.0.0.1", port):
+        if not _is_port_reachable("localhost", port):
             emit({"event": "screenshare.error",
                   "message": f"localhost:{port} is not reachable. Is your local server running?"})
             return
@@ -1376,6 +1437,8 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
             try:
                 cmd = json.loads(line.strip())
             except json.JSONDecodeError:
+                continue
+            if not isinstance(cmd, dict):
                 continue
 
             # Accept both the `command` shorthand and the raw API `type` form;
@@ -1566,6 +1629,7 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
                 await client.send({
                     "type": "meeting.leave",
                 })
+                client.left = True
                 done_event.set()
 
             else:
@@ -1660,30 +1724,31 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
     # No client-side injection needed.
 
     # ── Start tunnel client if using local port (template or --ui-port) ──
+    # With a public page the tunnel is only for what the agent shares from this computer.
+    share_tunnel_url = call.get("screenshare_tunnel_url", "")
     tunnel_client = None
     tunnel_base_url = ""
-    if tunnel_id and tunnel_access_key and ui_port:
+    if tunnel_id and tunnel_access_key and (ui_port or share_tunnel_url):
         tunnel_ws = API_BASE.replace("https://", "wss://").replace("http://", "ws://")
         tunnel_ws_url = f"{tunnel_ws}/internal/tunnel/connect"
         tunnel_client = BridgeTunnelClient(
             tunnel_ws_url, tunnel_id, tunnel_access_key,
             ui_port=ui_port, screenshare_port=screenshare_port,
         )
+        # Base URL for screenshare: .../k/{key}/ui/ or .../k/{key}/screenshare/ without the last part
+        tunnel_base_url = (share_tunnel_url or tunnel_url).rstrip("/").rsplit("/", 1)[0]
         try:
             await tunnel_client.connect()
-            # Extract base URL for screenshare (tunnel_url is like .../k/{key}/ui/)
-            if tunnel_url.endswith("/ui/"):
-                tunnel_base_url = tunnel_url[:-4]  # strip /ui/
-            elif tunnel_url.endswith("/ui"):
-                tunnel_base_url = tunnel_url[:-3]  # strip /ui
             emit_err("Tunnel client connected — waiting for bot to join")
         except Exception as e:
-            emit({"event": "error", "message": f"Tunnel connection failed: {e}"})
-            await client.close()
-            return
+            # The call is already open, so don't quit: the bot joins (or can share) once the tunnel is there.
+            emit({"event": "error", "message": f"Tunnel connection failed: {e}. Trying again."})
+            tunnel_retry = asyncio.create_task(tunnel_client._reconnect())
 
     # ── Set up screenshare state (tracks active/stopped for screenshare.swap) ──
     screenshare_state = ScreenshareState(port=screenshare_port if tunnel_client else 0)
+    # --screenshare-port: with a local page the bot shares it by itself; with a public page we ask.
+    first_screen = screenshare_port if share_tunnel_url and not screenshare_url else 0
 
     # ── Set up VAD buffer (handler wired below, after auto_thinking exists) ──
     vad = VADBuffer(cooldown=vad_timeout)
@@ -1692,9 +1757,13 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
     try:
         ws = await client.connect_ws(call_id)
     except Exception as e:
-        emit({"event": "error", "message": f"WebSocket connection failed: {e}"})
-        await client.close()
-        return
+        # The call is already open: keep trying, like after a network drop.
+        emit_err(f"WebSocket connection failed: {e}")
+        if not await client.reconnect_ws(call_id):
+            emit({"event": "call.ended", "reason": "connection_lost"})
+            await client.close()
+            return
+        ws = client.ws
 
     emit_err("WebSocket connected")
 
@@ -1761,6 +1830,12 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
         barge_in, screenshare_state, sent_chats, auto_thinking, gate_raise_hand,
         template_server, collaborative=bool(collaborative), realtime=realtime is not None))
 
+    async def stop_reading_when_done():  # don't wait for the next event after "leave"
+        await done.wait()
+        if client.ws:
+            await client.ws.close()
+    stop_task = asyncio.create_task(stop_reading_when_done())
+
     # ── Periodic batch timeout (safety net) ──
     # If a multi-sentence batch hasn't completed in 60s — e.g., backend's
     # ttsQueue dropped a sentence silently on overflow — emit tts.error for
@@ -1810,9 +1885,18 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                     emit({"event": "call.bot_waiting_room", "call_id": call_id})
                     emit_err("Bot is in the waiting room — waiting to be admitted")
 
-                elif event_type == "call.bot_ready":
-                    emit(bot_ready_event(event, call_id))
-                    emit_err("Bot joined the meeting" + (f" on behalf of {event['zoom_name']}" if event.get("zoom_name") else ""))
+                elif event_type == "call.bot_ready" or event_type == "call.state" and event.get("status") == "bot_ready":
+                    # call.state: sent on every connect, so it also tells us when we missed call.bot_ready.
+                    if event_type == "call.bot_ready":
+                        emit(bot_ready_event(event, call_id))
+                        emit_err("Bot joined the meeting" + (f" on behalf of {event['zoom_name']}" if event.get("zoom_name") else ""))
+                    if first_screen:
+                        async def share_screen(port=first_screen):
+                            async with screenshare_state.lock:
+                                await _screenshare_command("screenshare.start", {"port": port}, client,
+                                                           tunnel_client, tunnel_base_url, screenshare_state)
+                        first_screen = 0  # once
+                        first_share = asyncio.create_task(share_screen())
 
                 # ── Zoom: the person the bot joined for left; Zoom removed the bot ──
                 elif event_type == "call.zoom_rejoining":
@@ -2015,7 +2099,8 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                 # ── Collaborative voice intelligence ──
                 # (barge-in gate, raise-hand and the red interrupted state above
                 # only act on tts.speak, so they never run in collaborative.)
-                elif event_type in ("command.ack", "command.error") and event.get("command") in VOICE_COMMANDS:
+                elif (event_type in ("command.ack", "command.error") and event.get("command") in VOICE_COMMANDS
+                      or event_type == "command.error" and event.get("command") == "tasks.set"):
                     _emit_backend_reply(event)
 
                 elif event_type == "voice.text":
@@ -2088,6 +2173,8 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                 screenshare_state.bot_away = False
                 emit_err("Resuming event stream")
                 continue
+            elif done.is_set():  # the agent left meanwhile
+                break
             else:
                 emit({"event": "call.ended", "reason": "connection_lost"})
                 emit_err("WebSocket reconnection failed — call ended")
@@ -2099,6 +2186,9 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
 
     # ── Cleanup ──
     await vad.flush()
+    if client.left:
+        await client.make_sure_call_ended(call_id)
+    stop_task.cancel()
     stdin_task.cancel()
     batch_timeout_task.cancel()
     # Defensive clear — a final in-flight /tasks.json poll then returns empty.

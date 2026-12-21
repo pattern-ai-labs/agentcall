@@ -43,12 +43,14 @@ class FakeAgentCall:
         self.session_gone = False   # 410: the call has no live session any more
         self.confirm_share = True   # answer screenshare.stop / start like the real bot
         self.pages = {}
+        self.deleted = 0            # DELETE /v1/calls/{id}
 
     async def online(self):
         app = web.Application()
         app.router.add_post("/v1/calls", self._create)
         app.router.add_get(f"/v1/calls/{CALL}", self._status)
         app.router.add_get(f"/v1/calls/{CALL}/ws", self._ws)
+        app.router.add_delete(f"/v1/calls/{CALL}", self._delete)
         app.router.add_get("/internal/tunnel/connect", self._tunnel)
         self.runner = web.AppRunner(app, shutdown_timeout=0.1)
         await self.runner.setup()
@@ -74,11 +76,17 @@ class FakeAgentCall:
     async def _status(self, req):
         return web.json_response({"call_id": CALL, "status": self.call_status, "end_reason": "left"})
 
+    async def _delete(self, req):
+        self.deleted += 1
+        self.call_status = "ended"
+        return web.json_response({"status": "ended"})
+
     async def _ws(self, req):
         if self.session_gone:
             return web.Response(status=410, text="call session not active")
         ws = web.WebSocketResponse()
         await ws.prepare(req)
+        await self._hello(ws)
         self.ws = ws
         self.command_lines += 1
         async for m in ws:
@@ -91,6 +99,9 @@ class FakeAgentCall:
             if self.confirm_share and cmd["type"] == "screenshare.start":
                 await ws.send_json({"type": "screenshare.started", "url": cmd["url"]})
         return ws
+
+    async def _hello(self, ws):
+        pass
 
     async def _tunnel(self, req):
         ws = web.WebSocketResponse()
@@ -106,12 +117,12 @@ class FakeAgentCall:
             self.pages[msg["request_id"]].set_result(msg["payload"])
         return ws
 
-    async def get_page(self, path):
+    async def get_page(self, path, method="GET", body=""):
         """Load a page through the tunnel, like the meeting bot's browser."""
         rid = f"r{time.monotonic_ns()}"
         self.pages[rid] = asyncio.get_running_loop().create_future()
         await self.tunnel.send_json({"type": "http.request", "request_id": rid,
-                                     "payload": {"request_id": rid, "method": "GET", "path": path, "headers": {}, "body": ""}})
+                                     "payload": {"request_id": rid, "method": method, "path": path, "headers": {}, "body": body}})
         return await asyncio.wait_for(self.pages[rid], 5)
 
     def shares(self):

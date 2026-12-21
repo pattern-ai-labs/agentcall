@@ -91,6 +91,9 @@ Set `AGENTCALL_API_KEY=ak_ac_xxx...` in your environment.
   only; Google Meet drops `'`). Then the response also has `bot_name_requested` (what you sent) and
   `bot_name_note` (a short explanation). A name with no usable characters left is rejected (400).
 - `tunnel_id` + `tunnel_access_key` — for tunnel client auth (webpage modes only, NOT the API key)
+- `screenshare_tunnel_url` — only with a public `webpage_url` in `webpage-av-screenshare` mode: connect the
+  tunnel with `tunnel_id` + `tunnel_access_key`, then send `screenshare.start` with this URL to share a
+  screen from your own computer. The bot joins without waiting for the tunnel.
 - `call_token` — call-scoped token for UI page WebSocket auth (`/v1/calls/{id}/ws/ui?call_token=ct_xxx`)
 - Optional request field `"reservation_id": "res_..."` — start on a reserved bot (fast start, see
   [Reservations](#reservations)). 400 if the id isn't yours or the call's `mode` differs from the

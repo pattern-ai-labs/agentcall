@@ -19,9 +19,9 @@ def load_api_key() -> str:
         return key
     if CONFIG_PATH.exists():
         try:
-            cfg = json.loads(CONFIG_PATH.read_text())
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             return cfg.get("api_key", "")
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             pass
     return ""
 
@@ -33,9 +33,9 @@ def load_api_url() -> str:
         return url
     if CONFIG_PATH.exists():
         try:
-            cfg = json.loads(CONFIG_PATH.read_text())
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             return cfg.get("api_url", "")
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             pass
     return ""
 
