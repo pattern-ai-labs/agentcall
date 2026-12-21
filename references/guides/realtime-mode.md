@@ -147,7 +147,7 @@ When someone asks you to share, send or schedule something, use ask_agent with t
   language. Without `--languages` it replies in the language it is spoken to in and keeps a
   language someone asks it to use until asked for another.
 - **Interruptions:** in noisy meetings, or when people often say "mm" / "okay" while the bot
-  talks, raise `--interruption-loudness` above the default 55 (e.g. 65). If the bot misses short
+  talks, raise `--interruption-loudness` above the default 55 (e.g. 60). If the bot misses short
   answers like "yes" or its name, lower it (e.g. 30). It applies to everything the bot hears, not
   only to interruptions.
 - **Keep answers speakable**: short sentences, no markdown, URLs or code — send those with

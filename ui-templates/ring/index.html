@@ -173,7 +173,14 @@ const audioPlayer = new AgentCallAudio({
   }
 });
 
+// "Interrupted" is a short signal: after 3 s the label goes back to what the bot is doing now.
+const INTERRUPTED_MS = 3000;
+let interruptedTimer = null;
 function setState(state) {
+  clearTimeout(interruptedTimer);
+  if (state === 'interrupted') {
+    interruptedTimer = setTimeout(() => setState(audioPlayer.isPlaying() ? 'speaking' : 'listening'), INTERRUPTED_MS);
+  }
   currentState = Object.prototype.hasOwnProperty.call(states, state) ? state : 'listening';
   const config = getStateConfig();
   const [r, g, b] = config.color;

@@ -3,6 +3,36 @@
 Notable changes to the AgentCall `join-meeting` skill. The version is tracked in
 `.claude-plugin/plugin.json`.
 
+## [1.1.29] - 2026-12-21
+
+### Added
+- **`run.sh` accepts the options the docs list:** `--languages`, `--search`, `--interruption-loudness`,
+  `--barge-in-prevention`, `--max-duration`, `--alone-timeout` and `--silence-timeout`. They were
+  refused before; only the bridges knew them (#51).
+
+### Changed
+- **`run.sh` in realtime** sends the same settings as the bridges, so background noise stops the bot
+  less easily. A direct voice such as `--voice af_heart` starts a direct call, as documented. An
+  unknown `--voice` in collaborative mode gives an error instead of being ignored.
+- **Avatar pages:** "Interrupted" shows for 3 seconds and then "Listening", instead of staying until
+  the next event. The default page says "Getting ready" until it is connected.
+
+### Fixed
+- **Transcription is on by default in Node too**, for direct and collaborative calls started with
+  `run.sh`. It is billed as listed; turn it off with `--no-transcription` (#53).
+- **Security, `dashboard` page:** participant names and transcript lines are shown as plain text. Text
+  containing HTML was run by the page before (#40). Update if you use this page.
+- **`dashboard` page** scrolls to the newest line, and its status no longer stays on "speaking" (#40).
+- **Avatar pages:** no flash of "Listening" when the bot is interrupted, a default picture when the
+  avatar image can't load, readable text on `orb`, `blank` and `voice-agent`, less drawing on `ring`
+  (#40, #47).
+- **Examples:** the note-takers, meeting assistants and support agent connect again, show the right
+  names, and end the call at the right address (#41).
+- **Docs:** screenshare pages must fetch `state.json` with a relative path, and the marketplace update
+  command has the right name (#41).
+
+Thanks to @ameencaslam (#51, #53) and @brutalstein (#40, #41, #47, #49).
+
 ## [1.1.28] - 2026-12-16
 
 ### Added

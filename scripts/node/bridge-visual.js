@@ -1564,9 +1564,9 @@ async function main() {
           played: event.played || [],
           not_played: event.not_played || [],
         });
-        // Flip the avatar to "interrupted" (red). No auto-clear: the next
-        // event takes over (auto-thinking on user.message, backend auto-
-        // speaking on next tts.speak, or agent set_state). Last-write-wins.
+        // Flip the avatar to "interrupted" (red). The page itself goes back to
+        // "listening" after 3 s unless the next event comes first (auto-thinking
+        // on user.message, backend auto-speaking on next tts.speak, set_state).
         // Realtime: the voice sets the avatar state itself.
         if (!opts.realtime) await safeSend({ type: 'voice.state_update', state: 'interrupted' });
       } else if ((eventType === 'command.ack' || eventType === 'command.error')

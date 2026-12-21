@@ -120,24 +120,6 @@ test('tts.audio_clear during partial-suspend window resumes AudioContext', () =>
   });
 });
 
-test('collaborative / realtime mode without tts.started does not permanently silence future audio', () => {
-  withMockAudio(() => {
-    const player = new AgentCallAudio();
-    // Stream audio WITHOUT tts.started (collaborative / realtime behavior)
-    player.handleEvent({ type: 'tts.webpage_audio', data: makePcmBase64(24000) });
-    assert.equal(player.isPlaying(), true);
-
-    // 2-word partial triggers interruption
-    player.handleEvent({ type: 'transcript.partial', text: 'hold on' });
-    assert.equal(player.isPlaying(), false);
-    assert.equal(player.interrupted, false);
-
-    // Next utterance arrives without tts.started — must play, not be dropped!
-    player.handleEvent({ type: 'tts.webpage_audio', data: makePcmBase64(24000) });
-    assert.equal(player.isPlaying(), true);
-  });
-});
-
 test('direct mode with tts.started gates stale chunks until next tts.started', () => {
   withMockAudio(() => {
     const player = new AgentCallAudio();

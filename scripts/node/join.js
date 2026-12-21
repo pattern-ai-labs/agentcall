@@ -6,8 +6,8 @@
 import { AgentCallClient } from './agentcall.js';
 import { TunnelClient } from './tunnel.js';
 import { createInterface } from 'readline';
-import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'fs';
-import { pathToFileURL } from 'url';
+import { readFileSync, writeFileSync, unlinkSync, existsSync, realpathSync } from 'fs';
+import { fileURLToPath } from 'url';
 import { defaultStrategy, realtimeConfig } from './stdin-commands.js';
 
 const STATE_FILE = '.agentcall-state.json';
@@ -291,4 +291,5 @@ async function main() {
   process.on('SIGTERM', cleanup);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// realpath: the skill may be installed as a linked folder
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();

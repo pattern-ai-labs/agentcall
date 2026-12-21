@@ -1,6 +1,5 @@
 {
   "name": "agentcall",
-  "version": "1.1.28",
-  "description": "Let your AI agent join Google Meet, Zoom, or Microsoft Teams as a speaking, listening, presenting participant — works with Claude Code, Codex, Gemini CLI, and 30+ other agents.",
-  "contextFileName": "SKILL.md"
+  "version": "1.1.29",
+  "description": "Let your AI agent join Google Meet, Zoom, or Microsoft Teams as a speaking, listening, presenting participant — works with Claude Code, Codex, Gemini CLI, and 30+ other agents."
 }

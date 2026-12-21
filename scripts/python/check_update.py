@@ -27,7 +27,7 @@ CACHE_VERSION = 1
 FETCH_TIMEOUT = 5  # seconds
 
 UPDATE_COMMANDS = {
-    "marketplace": "/plugin marketplace update pattern-ai-labs-agentcall && /plugin update join-meeting",
+    "marketplace": "/plugin marketplace update agentcall && /plugin update join-meeting",
     "git": "git pull",
     "zip": f"Download the latest release from {REPO_URL}",
 }

@@ -28,8 +28,6 @@ def test_manifests_are_valid_and_version_synced():
         node_pkg["version"],
     }
     assert len(versions) == 1, f"Manifest version mismatch: {versions}"
-    assert gemini.get("contextFileName") == "SKILL.md"
-    assert (ROOT / gemini["contextFileName"]).is_file()
 
 
 def test_all_python_examples_compile():

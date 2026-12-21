@@ -3,6 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, buildCreateParams } from '../scripts/node/join.js';
@@ -61,5 +63,18 @@ test('join.js refuses invalid option combinations', () => {
     const r = spawnSync(process.execPath, [join(NODE_DIR, 'join.js'), MEET, ...extra], { encoding: 'utf8' });
     assert.equal(r.status, 1, r.stderr);
     assert.ok(r.stderr.length > 0);
+  }
+});
+
+test('join.js also starts when the skill is installed as a linked folder', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agentcall-link-'));
+  try {
+    const link = join(tmp, 'node');
+    symlinkSync(NODE_DIR, link, 'junction');
+    const r = spawnSync(process.execPath, [join(link, 'join.js')], { encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Usage: join\.js/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -194,13 +194,17 @@ const stateLabels = {
   contextually_aware: 'Listening for follow-up',
 };
 
+// "Interrupted" is a short signal: after 3 s the label goes back to what the bot is doing now.
+const INTERRUPTED_MS = 3000;
+let interruptedTimer = null;
 function setVoiceState(state) {
-  const safeState = (typeof state === 'string' && Object.prototype.hasOwnProperty.call(stateLabels, state))
-    ? state
-    : 'listening';
-  currentState = safeState;
-  document.getElementById('root').className = 'container state-' + safeState;
-  document.getElementById('status').textContent = stateLabels[safeState];
+  clearTimeout(interruptedTimer);
+  if (state === 'interrupted') {
+    interruptedTimer = setTimeout(() => setVoiceState(audioPlayer.isPlaying() ? 'speaking' : 'listening'), INTERRUPTED_MS);
+  }
+  currentState = state;
+  document.getElementById('root').className = 'container state-' + state;
+  document.getElementById('status').textContent = stateLabels[state] || state.replace(/_/g, ' ');
 }
 
 setVoiceState('listening');

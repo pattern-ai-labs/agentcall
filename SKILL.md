@@ -629,9 +629,9 @@ If the wait window expires without sustained speech, the bot resumes
 playing from where it paused and the avatar flips back to "speaking" —
 false alarm, no `tts.interrupted` fires.
 
-On confirmed interruption the avatar stays "interrupted" until the next
-state-changing event takes over (typically auto-thinking when
-`user.message` arrives, or the bot's next `tts.speak`).
+On confirmed interruption the avatar shows "interrupted" for 3 seconds and
+then "listening", or changes earlier when the next state arrives (typically
+auto-thinking on `user.message`, or the bot's next `tts.speak`).
 
 The agent decides what to do based on the lists:
 - Skip already-played material; rephrase or continue with the not_played content
@@ -1646,26 +1646,26 @@ Not available in `sh`, `dash`, or `ash` — use Method 2/3/4 in those shells.
 EVENTS="$PWD/meeting-events.jsonl"
 COMMANDS="$PWD/meeting-commands.jsonl"
 
-# Create empty commands and events files before starting tail -f
+# Empty commands file; the events file is only created if missing (it keeps earlier calls)
 : > "$COMMANDS"
-: > "$EVENTS"
+touch "$EVENTS"
 
 # Start bridge: events → file, stdin ← live stream of commands file
-# (Note: realtime is the default strategy; pass --voice-strategy direct when using tts.speak)
 python3 scripts/python/bridge.py "<meet-url>" \
   --name "Claude" \
-  --voice-strategy direct \
   --output "$EVENTS" \
   < <(tail -f "$COMMANDS") &
 BRIDGE_PID=$!
 
 # Stream events (use your framework's streaming primitive on this command)
 tail -f "$EVENTS" | grep --line-buffered -E \
-  '"event": ?"(user\.message|greeting\.prompt|agent\.(request|leave_request)|call\.(created|ended|bot_ready|bot_waiting_room|degraded|recovered|credits_low|max_duration_warning|reservation|zoom_rejoining|zoom_rejoined)|participant\.(joined|left)|chat\.(received|failed)|command\.(ack|error)|meeting\.mic\.result|voice\.text|tts\.(done|error|interrupted)|screenshot\.result|screenshare\.(started|stopped|error)|webpage\.(opened|closed|error)|error)"'
+  '"event": ?"(user\.message|greeting\.prompt|agent\.(request|leave_request)|call\.(created|ended|bot_ready|bot_waiting_room|degraded|recovered|credits_low|max_duration_warning|reservation|zoom_rejoining|zoom_rejoined)|participant\.(joined|left)|chat\.(received|failed)|command\.(ack|error)|meeting\.mic\.result|voice\.text|tts\.(done|error|interrupted)|screenshare\.(started|stopped|error)|webpage\.(opened|closed|error)|error)"'
 
 # Send a command (just append to the commands file)
 echo '{"type": "meeting.mic", "action": "on", "request_id": "unmute-1"}' >> "$COMMANDS"
-echo '{"type": "tts.speak", "text": "Hi", "request_id": "hello-1"}' >> "$COMMANDS"
+echo '{"type": "inject.natural", "text": "The report is ready.", "request_id": "report-1"}' >> "$COMMANDS"
+# With --voice-strategy direct you speak yourself:
+#   {"type": "tts.speak", "text": "Hi", "request_id": "hello-1"}
 ```
 
 **CRITICAL — `grep --line-buffered` is REQUIRED.** Without it, the pipe buffers

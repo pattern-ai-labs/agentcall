@@ -38,12 +38,22 @@
 <script>
 let ws = null;
 const statusEl = document.getElementById('agent-status');
+// "Interrupted" is a short signal: after 3 s the label goes back to what the bot is doing now.
+const INTERRUPTED_MS = 3000;
+let interruptedTimer = null;
+function setLabel(state) {
+  clearTimeout(interruptedTimer);
+  if (state === 'interrupted') {
+    interruptedTimer = setTimeout(() => setLabel(audioPlayer.isPlaying() ? 'speaking' : 'listening'), INTERRUPTED_MS);
+  }
+  statusEl.textContent = state.replace(/_/g, ' ');
+}
 const audioPlayer = new AgentCallAudio({
   onStateChange: (playing) => {
-    statusEl.textContent = playing ? 'speaking' : 'listening';
+    setLabel(playing ? 'speaking' : 'listening');
   },
   onInterrupted: (info) => {
-    statusEl.textContent = 'interrupted';
+    setLabel('interrupted');
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'tts.interrupted', ...info }));
     }
@@ -117,7 +127,7 @@ if (wsURL) {
       // Ignore server's listening reset if audio is still playing
       if (msg.state === 'listening' && audioPlayer.isPlaying()) return;
       if (audioPlayer.interrupted && (msg.state === 'speaking' || msg.state === 'listening')) return;
-      statusEl.textContent = msg.state.replace(/_/g, ' ');
+      setLabel(msg.state);
     }
   };
   ws.onclose = () => { statusEl.textContent = 'disconnected'; };

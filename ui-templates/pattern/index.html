@@ -226,7 +226,7 @@ const ACTIVITY_TEXT = {
   "holding":            "✋ Can I add something?",
   "contextually_aware": "Following up",
   "interrupted":        "Interrupted",
-  "connecting":         "Joining the call",
+  "connecting":         "Getting ready",
   "initializing":       "Setting up",
 };
 
@@ -251,7 +251,14 @@ for (let i = 0; i < BAR_COUNT; i++) {
 
 let currentState = "listening";
 
+// "Interrupted" is a short signal: after 3 s the label goes back to what the bot is doing now.
+const INTERRUPTED_MS = 3000;
+let interruptedTimer = null;
 function setState(state) {
+  clearTimeout(interruptedTimer);
+  if (state === 'interrupted') {
+    interruptedTimer = setTimeout(() => setState(audioPlayer.isPlaying() ? 'speaking' : 'listening'), INTERRUPTED_MS);
+  }
   if (!(state in ACTIVITY_TEXT)) state = "listening";
   currentState = state;
   radial.dataset.state = state;
@@ -303,6 +310,7 @@ if (wsURL) {
   ws.onmessage = (e) => {
     let msg;
     try { msg = JSON.parse(e.data); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
     const t = msg.event || msg.type;
     if (t === "voice.state" && msg.state) {
       // Suppress server's listening reset if audio is still playing —

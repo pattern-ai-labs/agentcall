@@ -99,15 +99,12 @@ class AgentCallAudio {
     this.wordThreshold = 2;          // total spoken words in window to confirm
     this.partialWindowMs = 2000;     // window length in ms
 
-    // Chunk gate. Set true after _handleInterruption clears the queue in
-    // direct mode; makes playChunk drop incoming chunks until the next
-    // tts.started event opens the gate. Prevents in-flight backend chunks
-    // from resuming bot audio after a confirmed interrupt.
-    // Track whether the backend sends tts.started (direct mode). Collaborative
-    // and realtime modes stream audio without tts.started, so closing the gate
-    // permanently there would silence all subsequent utterances.
+    // Chunk gate. Set true after _handleInterruption clears the queue;
+    // makes playChunk drop incoming chunks until the next tts.started
+    // event opens the gate. Prevents in-flight backend chunks from
+    // resuming bot audio after a confirmed interrupt. Direct mode only in
+    // practice: the page gets no transcript.partial in the other modes.
     this.interrupted = false;
-    this._sawTtsStarted = false;
   }
 
   _ensureResumed() {
@@ -139,14 +136,12 @@ class AgentCallAudio {
     if (eventType === 'tts.audio_clear') {
       // Authoritative clear (e.g., GetSun audio.interrupted in collaborative
       // mode). Bypass the partial-debounce — this signal is trusted.
-      this.interrupted = false;
       this.clear();
     }
 
     if (eventType === 'tts.started') {
       // New utterance from the backend — open the chunk gate so the
       // agent's response audio can play.
-      this._sawTtsStarted = true;
       this.interrupted = false;
     }
 
@@ -203,7 +198,7 @@ class AgentCallAudio {
       // Resume context AFTER clearing sources so future audio works
       // (clear() in _handleInterruption stops all queued sources, even
       // on a suspended context). The chunk gate set by _handleInterruption
-      // keeps in-flight chunks from refilling the queue in direct mode.
+      // keeps in-flight chunks from refilling the queue.
       this._ensureResumed();
     }
   }
@@ -411,12 +406,9 @@ class AgentCallAudio {
     // template already showed "interrupted" via onSuspensionStart, and
     // onInterrupted below will re-affirm it.
     this.clear({ suppressStateChange: true });
-    // Close the chunk gate only when the backend emits tts.started (direct mode).
-    // Collaborative/realtime modes stream new utterances without tts.started,
-    // so setting this.interrupted = true there would permanently drop future audio.
-    if (this._sawTtsStarted) {
-      this.interrupted = true;
-    }
+    // Close the chunk gate so the backend's in-flight chunks for the
+    // interrupted utterance are dropped until tts.started.
+    this.interrupted = true;
 
     if (this.onInterrupted) {
       this.onInterrupted({

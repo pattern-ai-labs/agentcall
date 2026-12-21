@@ -2006,10 +2006,10 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                     })
                     if realtime is not None:
                         continue  # the realtime voice sets the avatar state itself
-                    # Flip the avatar to "interrupted" (red). No auto-clear:
-                    # the next event takes over (auto-thinking on user.message,
-                    # backend auto-speaking on next tts.speak, or agent
-                    # set_state). Last-write-wins per the project convention.
+                    # Flip the avatar to "interrupted" (red). The page itself goes
+                    # back to "listening" after 3 s unless the next event comes
+                    # first (auto-thinking on user.message, backend auto-speaking
+                    # on next tts.speak, or agent set_state).
                     await client.send({"type": "voice.state_update", "state": "interrupted"})
 
                 # ── Collaborative voice intelligence ──
