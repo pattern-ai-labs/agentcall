@@ -17,7 +17,7 @@
 
 import https from 'https';
 import http from 'http';
-import { readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { chmodSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { homedir, hostname } from 'os';
 import { join, dirname } from 'path';
 
@@ -66,9 +66,12 @@ function emit(obj, code = 0) {
 function saveKey(key) {
   mkdirSync(dirname(CONFIG_PATH), { recursive: true });
   let cfg = {};
-  try { cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')); } catch { cfg = {}; }
+  try { cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')); } catch { /* new file */ }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) cfg = {};
   cfg.api_key = key;
-  writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+  // The key is only for this user. (Windows ignores the mode; the home folder is private there.)
+  writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  try { chmodSync(CONFIG_PATH, 0o600); } catch { /* a file from an earlier version */ }
 }
 
 function defaultKeyName() {

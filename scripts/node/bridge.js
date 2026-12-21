@@ -56,7 +56,7 @@ import { join } from 'path';
 import { homedir } from 'os';
 import { createInterface } from 'readline';
 import WebSocket from 'ws';
-import { keepAlive, reconnectCall } from './reconnect.js';
+import { keepAlive, makeSureCallEnded, reconnectCall } from './reconnect.js';
 import {
   chatFailed, SENT_CHATS_MAX,
   lineTime, stdinCommandName, VOICE_COMMANDS, DEGRADED_HINT,
@@ -678,6 +678,7 @@ async function main() {
   rl.on('line', async (line) => {
     let cmd;
     try { cmd = JSON.parse(line.trim()); } catch { return; }
+    if (!cmd || typeof cmd !== 'object') return;
     // Accept both the `command` shorthand and the raw API `type` form; resolve
     // aliases (e.g. meeting.mic -> mic). See stdin-commands.js.
     const command = stdinCommandName(cmd);
@@ -764,6 +765,8 @@ async function main() {
       emitCommandAck(command, requestId);
       await safeSend({ type: 'meeting.leave' });
       done = true;
+      await makeSureCallEnded({ apiBase: API_BASE, apiKey: API_KEY, callId, log: emitErr });
+      cleanup();
     } else {
       emitCommandError(command || '<missing>', 'unknown bridge stdin command', requestId);
     }
@@ -944,6 +947,7 @@ async function main() {
       if (done) return;
       emitErr('WebSocket disconnected, checking call status...');
       const newWs = await reconnectCall({ apiBase: API_BASE, apiKey: API_KEY, callId, isDone: () => done, log: emitErr });
+      if (done) return; // the agent left meanwhile
       if (newWs) {
         ws = newWs;
         wireWS(ws);

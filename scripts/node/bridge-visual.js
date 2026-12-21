@@ -58,16 +58,17 @@
  */
 
 import { readFileSync, existsSync, appendFileSync, readdirSync, statSync } from 'fs';
-import { join, dirname, resolve as resolvePath } from 'path';
+import { join, dirname, resolve as resolvePath, sep } from 'path';
 import { homedir } from 'os';
 import { createInterface } from 'readline';
-import { createServer, request as httpRequest } from 'http';
+import { createServer } from 'http';
 import { createConnection } from 'net';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 import {
-  keepAlive, logRetry, openSocket, reconnectCall, retryDelay, sleepUnlessDone, socketAnswers,
+  keepAlive, logRetry, makeSureCallEnded, openSocket, reconnectCall, retryDelay, sleepUnlessDone, socketAnswers,
 } from './reconnect.js';
+import { encodePath, fetchLocal, stripPrefix } from './tunnel.js';
 import {
   chatFailed, SENT_CHATS_MAX,
   lineTime, stdinCommandName, VOICE_COMMANDS, DEGRADED_HINT,
@@ -93,7 +94,7 @@ import {
 
 function isPortReachable(port, timeoutMs = 500) {
   return new Promise((resolve) => {
-    const socket = createConnection({ host: '127.0.0.1', port });
+    const socket = createConnection({ host: 'localhost', port, autoSelectFamily: true }); // 127.0.0.1 or ::1
     const cleanup = () => { try { socket.destroy(); } catch {} };
     const timer = setTimeout(() => { cleanup(); resolve(false); }, timeoutMs);
     socket.once('connect', () => { clearTimeout(timer); cleanup(); resolve(true); });
@@ -717,7 +718,7 @@ function startTemplateServer(templateName) {
 
       const filePath = resolvePath(join(templateDir, urlPath));
       // Prevent path traversal — file must be inside template directory
-      if (!filePath.startsWith(resolvePath(templateDir))) {
+      if (!filePath.startsWith(resolvePath(templateDir) + sep)) {
         res.writeHead(403);
         res.end('Forbidden');
         return;
@@ -832,16 +833,11 @@ class BridgeTunnelClient {
   }
 
   _resolvePort(path) {
-    if (path.startsWith('/screenshare') && this.screensharePort) {
-      return { port: this.screensharePort, localPath: path.substring('/screenshare'.length) || '/' };
-    }
-    if (path.startsWith('/webpage') && this.webpagePort) {
-      return { port: this.webpagePort, localPath: path.substring('/webpage'.length) || '/' };
-    }
-    if (path.startsWith('/ui')) {
-      return { port: this.uiPort, localPath: path.substring('/ui'.length) || '/' };
-    }
-    return { port: this.uiPort, localPath: path };
+    const shared = this.screensharePort ? stripPrefix(path, '/screenshare') : null;
+    if (shared) return { port: this.screensharePort, localPath: encodePath(shared) };
+    const opened = this.webpagePort ? stripPrefix(path, '/webpage') : null;
+    if (opened) return { port: this.webpagePort, localPath: encodePath(opened) };
+    return { port: this.uiPort, localPath: encodePath(stripPrefix(path, '/ui') ?? path) };
   }
 
   _handleHTTP(msg) {
@@ -861,45 +857,15 @@ class BridgeTunnelClient {
 
     const { port, localPath } = this._resolvePort(path);
 
-    const options = { hostname: 'localhost', port, path: localPath, method, headers };
-    const req = httpRequest(options, (res) => {
-      const chunks = [];
-      res.on('data', (chunk) => chunks.push(chunk));
-      res.on('end', () => {
-        const raw = Buffer.concat(chunks); // bytes as sent (Node does not decompress)
-        const respHeaders = {};
-        for (const [k, v] of Object.entries(res.headers)) {
-          respHeaders[k] = Array.isArray(v) ? v[0] : v;
-        }
-        const out = { request_id: requestId, status: res.statusCode, headers: respHeaders };
-        if (binary) {
-          out.body = raw.toString('base64');
-          out.body_encoding = 'base64';
-        } else {
-          out.body = raw.toString();
-        }
-        if (this.ws?.readyState === WebSocket.OPEN) {
-          this.ws.send(JSON.stringify({
-            type: 'http.response',
-            request_id: requestId,
-            payload: out,
-          }));
-        }
-      });
-    });
-
-    req.on('error', (err) => {
-      if (this.ws?.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify({
-          type: 'http.response',
-          request_id: requestId,
-          payload: { request_id: requestId, status: 502, headers: { 'Content-Type': 'text/plain' }, body: `Local server error: ${err.message}` },
-        }));
-      }
-    });
-
-    if (reqBody) req.write(reqBody);
-    req.end();
+    const send = (out) => {
+      if (this.ws?.readyState !== 1) return; // the tunnel dropped meanwhile; the page asks again
+      this.ws.send(JSON.stringify({ type: 'http.response', request_id: requestId, payload: { request_id: requestId, ...out } }));
+    };
+    fetchLocal({ port, path: localPath, method, headers, body: reqBody }).then(({ status, headers: respHeaders, body }) => {
+      send(binary
+        ? { status, headers: respHeaders, body: body.toString('base64'), body_encoding: 'base64' }
+        : { status, headers: respHeaders, body: body.toString() });
+    }, (err) => send({ status: 502, headers: { 'Content-Type': 'text/plain' }, body: `Local server error: ${err.message}` }));
   }
 
   close() {
@@ -1005,27 +971,31 @@ async function main() {
   emit(created);
 
   // ── Start tunnel client if using local port ──
+  // With a public page the tunnel is only for what the agent shares from this computer.
+  const shareTunnelUrl = call.screenshare_tunnel_url || '';
   let tunnelClient = null;
   let tunnelBaseUrl = '';
-  if (tunnelId && tunnelAccessKey && uiPort) {
+  if (tunnelId && tunnelAccessKey && (uiPort || shareTunnelUrl)) {
     const tunnelWS = API_BASE.replace('https://', 'wss://').replace('http://', 'ws://');
     tunnelClient = new BridgeTunnelClient(
       `${tunnelWS}/internal/tunnel/connect`,
       tunnelId, tunnelAccessKey, uiPort, opts.screensharePort
     );
+    tunnelBaseUrl = shareTunnelUrl ? shareTunnelUrl.replace(/\/screenshare\/$/, '') : tunnelUrl.replace(/\/ui\/?$/, '');
     try {
       await tunnelClient.connect();
-      if (tunnelUrl.endsWith('/ui/')) tunnelBaseUrl = tunnelUrl.slice(0, -4);
-      else if (tunnelUrl.endsWith('/ui')) tunnelBaseUrl = tunnelUrl.slice(0, -3);
       emitErr('Tunnel client connected — waiting for bot to join');
     } catch (e) {
-      emit({ event: 'error', message: `Tunnel connection failed: ${e.message}` });
-      process.exit(1);
+      // The call is already open, so don't quit: the bot joins (or can share) once the tunnel is there.
+      emit({ event: 'error', message: `Tunnel connection failed: ${e.message}. Trying again.` });
+      tunnelClient._reconnect();
     }
   }
 
   // ── Screenshare state (tracks active/stopped for screenshare.swap) ──
   const screenshareState = new ScreenshareState(tunnelClient ? opts.screensharePort : 0);
+  // --screenshare-port: with a local page the bot shares it by itself; with a public page we ask.
+  let firstScreen = shareTunnelUrl && !opts.screenshareURL ? opts.screensharePort : 0;
 
   // ── Auto-thinking + VAD buffer ──
   // auto_thinking flips the avatar to "thinking" on every user.message so the
@@ -1258,6 +1228,7 @@ async function main() {
   rl.on('line', async (line) => {
     let cmd;
     try { cmd = JSON.parse(line.trim()); } catch { return; }
+    if (!cmd || typeof cmd !== 'object') return;
     // Accept both the `command` shorthand and the raw API `type` form; resolve
     // aliases (e.g. meeting.mic -> mic). See stdin-commands.js.
     const command = stdinCommandName(cmd);
@@ -1395,10 +1366,19 @@ async function main() {
       emitCommandAck(command, requestId);
       await safeSend({ type: 'meeting.leave' });
       done = true;
+      await makeSureCallEnded({ apiBase: API_BASE, apiKey: API_KEY, callId, log: emitErr });
+      cleanup();
     } else {
       emitCommandError(command || '<missing>', 'unknown bridge stdin command', requestId);
     }
   });
+
+  function shareFirstScreen() {
+    if (!firstScreen) return;
+    const port = firstScreen;
+    firstScreen = 0; // once
+    screenshareState.run(() => screenshareCommand('screenshare.start', { port }));
+  }
 
   // ── Wire up WebSocket event handlers ──
   function wireWS(socket) {
@@ -1419,7 +1399,11 @@ async function main() {
         emitErr('Bot is in the waiting room — waiting to be admitted');
       } else if (eventType === 'call.bot_ready') {
         emit(botReadyEvent(event, callId));
+        shareFirstScreen();
         emitErr('Bot joined the meeting' + (event.zoom_name ? ` on behalf of ${event.zoom_name}` : ''));
+      } else if (eventType === 'call.state') {
+        // Sent on every connect, so it also tells us when we missed call.bot_ready.
+        if (event.status === 'bot_ready') shareFirstScreen();
       } else if (eventType === 'call.zoom_rejoining') {
         // Zoom: the person the bot joined for left; Zoom removed the bot.
         screenshareState.botAway = true;
@@ -1570,7 +1554,8 @@ async function main() {
         // Realtime: the voice sets the avatar state itself.
         if (!opts.realtime) await safeSend({ type: 'voice.state_update', state: 'interrupted' });
       } else if ((eventType === 'command.ack' || eventType === 'command.error')
-                 && VOICE_COMMANDS.includes(event.command)) {
+                 && (VOICE_COMMANDS.includes(event.command)
+                     || (eventType === 'command.error' && event.command === 'tasks.set'))) {
         // ── Collaborative voice intelligence ── (the barge-in gate, raise-hand
         // and the red interrupted state above only act on tts.speak, so they
         // never run in collaborative.)
@@ -1611,6 +1596,7 @@ async function main() {
       if (done) return;
       emitErr('WebSocket disconnected, checking call status...');
       const newWs = await reconnectCall({ apiBase: API_BASE, apiKey: API_KEY, callId, isDone: () => done, log: emitErr });
+      if (done) return; // the agent left meanwhile
       if (newWs) {
         ws = newWs;
         wireWS(ws);

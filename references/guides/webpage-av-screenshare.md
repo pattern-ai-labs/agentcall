@@ -35,13 +35,13 @@ Summary:
   --port 3000 \
   --screenshare-port 3001
 
-# Avatar public, screenshare local
+# Avatar public, screenshare local (the tunnel is only for the screenshare)
 ./scripts/run.sh https://meet.google.com/abc \
   --mode webpage-av-screenshare \
   --webpage-url https://brand.com/avatar \
   --screenshare-port 3001
 
-# Both public (no tunnels)
+# Both public (no tunnel needed)
 ./scripts/run.sh https://meet.google.com/abc \
   --mode webpage-av-screenshare \
   --webpage-url https://brand.com/avatar \
@@ -49,6 +49,9 @@ Summary:
 ```
 
 ## Controlling Screenshare
+
+With `run.sh` the screen is shared by itself as soon as the bot has joined. To share something else, send
+`{"type": "screenshare.stop"}` first: a second start gives `Share screen button not found`.
 
 ```python
 # Start sharing (via bridge-visual.py stdin)

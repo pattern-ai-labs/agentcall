@@ -3,6 +3,33 @@
 Notable changes to the AgentCall `join-meeting` skill. The version is tracked in
 `.claude-plugin/plugin.json`.
 
+## [1.1.30] - 2026-12-21
+
+### Added
+- **A public avatar page with a screen from your computer:** `--webpage-url` together with
+  `screenshare.start` and a local port (or `--screenshare-port`) now works.
+- **`run.sh` survives a network drop,** like the bridges: it keeps trying until the call has ended,
+  and the local page is reachable again. Commands sent meanwhile get `command.error` with
+  `reason: "not_connected"`; `meeting.leave` is sent as soon as the connection is back.
+
+### Fixed
+- **`run.sh` on Node with a local page** crashed right after creating the call, and the call stayed
+  open. Restarting it with a local page crashed on Python too (#39).
+- **All four bridges** keep trying when the first connection fails, instead of quitting with the call
+  open. A broken input line such as `null` no longer stops them, and the Node bridges exit after
+  `leave` (#39).
+- **Node, local pages:** files with spaces or non-English letters in their name load, and `run.sh`
+  shares the screen from `--screenshare-port`.
+- **Local pages that listen only on `::1`** can be shared, and redirects are followed on the local
+  server only.
+- **Windows:** avatar pages and the settings file are read as UTF-8 (#39).
+- **The API key file** is readable only by you (#39).
+- **`leave` always ends the call:** if it was sent while offline or before the bot was connected, the
+  bridges make sure the call has ended before they exit. It could stay open, and billed, before.
+- **Update check:** no "update available" from the cache right after an update (#39).
+
+Thanks to @brutalstein (#39).
+
 ## [1.1.29] - 2026-12-21
 
 ### Added
