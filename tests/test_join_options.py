@@ -80,6 +80,7 @@ def test_direct_voice_keeps_direct_strategy_by_default():
     assert "realtime" not in params and "collaborative" not in params
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot start a .sh file directly")
 def test_run_sh_lists_the_documented_options():
     p = subprocess.run([str(ROOT / "scripts" / "run.sh"), "--help"], capture_output=True, text=True, timeout=30)
     assert p.returncode == 0
