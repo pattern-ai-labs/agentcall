@@ -6,16 +6,17 @@
 import { AgentCallClient } from './agentcall.js';
 import { TunnelClient } from './tunnel.js';
 import { createInterface } from 'readline';
-import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, unlinkSync, existsSync, realpathSync } from 'fs';
+import { fileURLToPath } from 'url';
+import { defaultStrategy, realtimeConfig } from './stdin-commands.js';
 
 const STATE_FILE = '.agentcall-state.json';
 
-function parseArgs() {
-  const args = process.argv.slice(2);
+export function parseArgs(args = process.argv.slice(2)) {
   const opts = {
     meetURL: '',
     mode: 'audio',
-    voiceStrategy: 'realtime',
+    voiceStrategy: '',
     zoomJoin: 'auto',
     zoomConnections: '',
     botName: 'Agent',
@@ -24,11 +25,18 @@ function parseArgs() {
     template: '',
     webpageURL: '',
     screenshareURL: '',
-    transcription: false,
+    transcription: true,
     triggerWords: '',
     context: '',
     voice: '',
     audience: 'auto',
+    search: 'on',
+    languages: '',
+    interruptionLoudness: undefined,
+    bargeInPrevention: 'on',
+    maxDuration: 0,
+    aloneTimeout: 0,
+    silenceTimeout: 0,
     reservationID: '',
     apiURL: 'https://api.agentcall.dev',
   };
@@ -46,10 +54,18 @@ function parseArgs() {
     else if (arg === '--webpage-url') opts.webpageURL = args[++i];
     else if (arg === '--screenshare-url') opts.screenshareURL = args[++i];
     else if (arg === '--transcription') opts.transcription = true;
+    else if (arg === '--no-transcription') opts.transcription = false;
     else if (arg === '--trigger-words') opts.triggerWords = args[++i];
     else if (arg === '--context') opts.context = args[++i];
     else if (arg === '--voice') opts.voice = args[++i];
     else if (arg === '--audience') opts.audience = args[++i];
+    else if (arg === '--search') opts.search = args[++i];
+    else if (arg === '--languages') opts.languages = args[++i];
+    else if (arg === '--interruption-loudness') opts.interruptionLoudness = args[++i];
+    else if (arg === '--barge-in-prevention') opts.bargeInPrevention = args[++i];
+    else if (arg === '--max-duration') opts.maxDuration = parseInt(args[++i]);
+    else if (arg === '--alone-timeout') opts.aloneTimeout = parseInt(args[++i]);
+    else if (arg === '--silence-timeout') opts.silenceTimeout = parseInt(args[++i]);
     else if (arg === '--reservation-id') opts.reservationID = args[++i];
     else if (arg === '--zoom-join') opts.zoomJoin = args[++i];
     else if (arg === '--zoom-connections') opts.zoomConnections = args[++i];
@@ -60,8 +76,85 @@ function parseArgs() {
     console.error('Usage: join.js <meet-url> [--mode audio] [--voice-strategy realtime|direct|collaborative] [--zoom-join auto|obf|browser] [--zoom-connections zc_...] ...');
     process.exit(1);
   }
+  if (!opts.voiceStrategy) opts.voiceStrategy = defaultStrategy(opts.voice);
+  if (opts.languages && opts.voiceStrategy !== 'realtime') {
+    console.error('--languages needs --voice-strategy realtime');
+    process.exit(1);
+  }
+  if (opts.interruptionLoudness !== undefined && opts.voiceStrategy !== 'realtime') {
+    console.error('--interruption-loudness needs --voice-strategy realtime');
+    process.exit(1);
+  }
+  if (!['on', 'off'].includes(opts.bargeInPrevention)) {
+    console.error('--barge-in-prevention must be on or off');
+    process.exit(1);
+  }
+  if (opts.voiceStrategy === 'realtime') {
+    const { error, voice } = realtimeConfig(opts);
+    if (error) {
+      console.error(error);
+      process.exit(1);
+    }
+    opts.voice = voice;
+  } else if (opts.voiceStrategy === 'collaborative') {
+    const voice = opts.voice || 'voice.heart';
+    if (!['voice.heart', 'voice.bella', 'voice.echo', 'voice.eric'].includes(voice)) {
+      console.error(`--voice ${voice} is not a collaborative voice; use one of: voice.heart, voice.bella, voice.echo, voice.eric`);
+      process.exit(1);
+    }
+    opts.voice = voice;
+  }
 
   return opts;
+}
+
+export function buildCreateParams(opts) {
+  const params = {
+    meet_url: opts.meetURL,
+    bot_name: opts.botName,
+    mode: opts.mode,
+    voice_strategy: opts.voiceStrategy,
+    transcription: opts.transcription,
+  };
+
+  if (opts.mode !== 'audio' && !opts.template) {
+    if (opts.webpageURL) {
+      params.webpage_url = opts.webpageURL;
+    } else {
+      params.ui_port = opts.port;
+    }
+    if (opts.screenshareURL) {
+      params.screenshare_url = opts.screenshareURL;
+    } else {
+      params.screenshare_port = opts.screensharePort;
+    }
+  }
+  if (opts.template) params.ui_template = opts.template;
+  if (opts.reservationID) params.reservation_id = opts.reservationID;
+  const zoomIds = opts.zoomConnections.split(',').map(c => c.trim()).filter(Boolean);
+  if (opts.zoomJoin !== 'auto' || zoomIds.length) {
+    params.zoom = { join_method: opts.zoomJoin };
+    if (zoomIds.length) params.zoom.connection_ids = zoomIds;
+  }
+  if (opts.maxDuration > 0) params.max_duration = opts.maxDuration * 60000;
+  if (opts.aloneTimeout > 0) params.alone_timeout = opts.aloneTimeout * 1000;
+  if (opts.silenceTimeout > 0) params.silence_timeout = opts.silenceTimeout * 1000;
+
+  if (opts.voiceStrategy === 'collaborative') {
+    params.collaborative = {
+      trigger_words: opts.triggerWords.split(',').map(w => w.trim()).filter(Boolean),
+      barge_in_prevention: opts.bargeInPrevention !== 'off',
+      voice: opts.voice || 'voice.heart',
+      context: opts.context,
+    };
+  } else if (opts.voiceStrategy === 'realtime') {
+    // The realtime voice hears and transcribes the meeting itself.
+    const { realtime, error } = realtimeConfig(opts);
+    if (error) throw new Error(error);
+    params.transcription = false;
+    params.realtime = realtime;
+  }
+  return params;
 }
 
 function emit(event) {
@@ -128,49 +221,7 @@ async function main() {
   }
 
   if (!callId) {
-    const params = {
-      meet_url: opts.meetURL,
-      bot_name: opts.botName,
-      mode: opts.mode,
-      voice_strategy: opts.voiceStrategy,
-      transcription: opts.transcription,
-    };
-
-    if (opts.mode !== 'audio' && !opts.template) {
-      if (opts.webpageURL) {
-        params.webpage_url = opts.webpageURL;
-      } else {
-        params.ui_port = opts.port;
-      }
-      if (opts.screenshareURL) {
-        params.screenshare_url = opts.screenshareURL;
-      } else {
-        params.screenshare_port = opts.screensharePort;
-      }
-    }
-    if (opts.template) params.ui_template = opts.template;
-    if (opts.reservationID) params.reservation_id = opts.reservationID;
-    const zoomIds = opts.zoomConnections.split(',').map(c => c.trim()).filter(Boolean);
-    if (opts.zoomJoin !== 'auto' || zoomIds.length) {
-      params.zoom = { join_method: opts.zoomJoin };
-      if (zoomIds.length) params.zoom.connection_ids = zoomIds;
-    }
-
-    if (opts.voiceStrategy === 'collaborative') {
-      params.collaborative = {
-        trigger_words: opts.triggerWords.split(',').filter(Boolean),
-        context: opts.context,
-      };
-    } else if (opts.voiceStrategy === 'realtime') {
-      // The realtime voice hears and transcribes the meeting itself.
-      params.transcription = false;
-      params.realtime = {
-        trigger_words: opts.triggerWords.split(',').map(w => w.trim()).filter(Boolean),
-        context: opts.context,
-        audience: opts.audience,
-      };
-      if (opts.voice) params.realtime.voice = opts.voice;
-    }
+    const params = buildCreateParams(opts);
 
     try {
       const result = await client.createCall(params);
@@ -240,4 +291,5 @@ async function main() {
   process.on('SIGTERM', cleanup);
 }
 
-main();
+// realpath: the skill may be installed as a linked folder
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();

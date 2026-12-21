@@ -50,6 +50,10 @@ async def run_stdin_lines(bridge, lines):
         # tts.speak forwards in background tasks; give them one scheduler turn.
         await asyncio.sleep(0.05)
     finally:
+        mic_timer = bridge._mic_pending.pop("timer", None)
+        if mic_timer:
+            mic_timer.cancel()
+        bridge._mic_pending.clear()
         sys.stdin = old_stdin
         bridge.emit = old_emit
     return client.sent, events

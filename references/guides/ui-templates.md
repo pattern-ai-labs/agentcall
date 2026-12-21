@@ -101,7 +101,7 @@ All 7 states used by the collaborative voice strategy:
 | `thinking` | Preparing response from context | 1-5s typically | Purple |
 | `waiting_to_speak` | Response ready, waiting for silence | Until silence | Yellow |
 | `speaking` | Outputting audio | Until done or interrupted | Green |
-| `interrupted` | Stopped mid-speech | Until evaluation done | Red |
+| `interrupted` | Stopped mid-speech | 3 s, then `listening` (or the next state) | Red |
 | `contextually_aware` | Follow-up window (no name needed) | 20 seconds | Teal |
 
 Templates that visualize voice states (`orb`, `avatar`) listen for `voice.state` WebSocket events and update their appearance accordingly.

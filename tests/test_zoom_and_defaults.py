@@ -150,7 +150,7 @@ def test_register_shows_server_reason(api, tmp_path):
     FakeAPI.replies = {("POST", "/v1/auth/email-otp/send"): (400, {
         "error": "sign-up with a '+' email address isn't supported — please use your main email address",
         "code": "plus_address_not_allowed"})}
-    env = dict(os.environ, AGENTCALL_API_URL=api, HOME=str(tmp_path))
+    env = dict(os.environ, AGENTCALL_API_URL=api, HOME=str(tmp_path), USERPROFILE=str(tmp_path))
     p = subprocess.run([sys.executable, "-I", str(SCRIPTS / "register.py"), "send", "--email", "you+x@example.com"],
                        capture_output=True, text=True, env=env, timeout=30)
     out = json.loads(p.stdout.strip().splitlines()[-1])

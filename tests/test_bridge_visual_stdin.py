@@ -65,6 +65,10 @@ async def run_stdin_lines(bridge, lines):
     finally:
         for t in list(pending_tts):
             t.cancel()
+        mic_timer = bridge._mic_pending.pop("timer", None)
+        if mic_timer:
+            mic_timer.cancel()
+        bridge._mic_pending.clear()
         sys.stdin, bridge.emit = old_stdin, old_emit
     return client.sent, events, done
 

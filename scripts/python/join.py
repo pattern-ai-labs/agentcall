@@ -31,13 +31,24 @@ def _fix_stdio_encoding():
 
 STATE_FILE = ".agentcall-state.json"
 
+COLLABORATIVE_VOICES = ("voice.heart", "voice.bella", "voice.echo", "voice.eric")
+REALTIME_VOICES = ("female.breezy", "female.firm", "female.bright", "male.upbeat", "male.firm", "male.calm")
+REALTIME_DEFAULT_VOICE = "female.breezy"
+INTERRUPTION_WINDOW_MS = 500
 
-def parse_args():
+
+def loud_frames(pct):
+    """Loud 20 ms frames needed within the 500 ms window for --interruption-loudness pct."""
+    window = INTERRUPTION_WINDOW_MS // 20
+    return max(1, -(-window * pct // 100))
+
+
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Join a meeting as an AI bot")
     parser.add_argument("meet_url", help="Meeting URL (Google Meet, Teams, Zoom)")
     parser.add_argument("--mode", default="audio",
                         choices=["audio", "webpage-audio", "webpage-av", "webpage-av-screenshare"])
-    parser.add_argument("--voice-strategy", default="realtime",
+    parser.add_argument("--voice-strategy", default=None,
                         choices=["collaborative", "direct", "realtime"],
                         help="realtime (default); direct for listen-only / note-taking calls")
     parser.add_argument("--bot-name", default="Agent")
@@ -53,6 +64,20 @@ def parse_args():
     parser.add_argument("--voice", default="", help="Realtime: voice ID (default female.breezy)")
     parser.add_argument("--audience", default="auto", choices=["auto", "one-on-one", "team"],
                         help="Realtime: who the bot answers (default auto)")
+    parser.add_argument("--search", default="on", choices=["on", "off"],
+                        help="Realtime: let the voice look up current facts on the web (default on)")
+    parser.add_argument("--languages", default="",
+                        help="Realtime: comma-separated languages the bot may speak, first is default")
+    parser.add_argument("--interruption-loudness", type=int, default=None, metavar="PCT",
+                        help="Realtime: 0-100 %% of the first 500 ms that must be loud to stop the bot (default 55)")
+    parser.add_argument("--barge-in-prevention", default="on", choices=["on", "off"],
+                        help="Collaborative: wait for people to stop talking before speaking (default on)")
+    parser.add_argument("--max-duration", type=int, default=0,
+                        help="Max call duration in minutes (default: plan limit)")
+    parser.add_argument("--alone-timeout", type=int, default=0,
+                        help="Leave if alone for N seconds (default: 120)")
+    parser.add_argument("--silence-timeout", type=int, default=0,
+                        help="Leave if silent for N seconds (default: 300)")
     parser.add_argument("--reservation-id", default="",
                         help="Start on a reserved bot (res_..., see reserve.py); mode must match")
     parser.add_argument("--zoom-join", default="auto", choices=["auto", "obf", "browser"],
@@ -60,7 +85,92 @@ def parse_args():
     parser.add_argument("--zoom-connections", default="",
                         help="Zoom only: comma-separated connection ids (zoom.py list), up to 3 people who will attend")
     parser.add_argument("--api-url", default="https://api.agentcall.dev")
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.voice_strategy is None:
+        # Without --voice-strategy, a direct TTS voice such as af_heart keeps direct.
+        args.voice_strategy = "direct" if args.voice and args.voice not in REALTIME_VOICES else "realtime"
+    if args.languages and args.voice_strategy != "realtime":
+        parser.error("--languages needs --voice-strategy realtime")
+    if args.interruption_loudness is not None:
+        if args.voice_strategy != "realtime":
+            parser.error("--interruption-loudness needs --voice-strategy realtime")
+        if not 0 <= args.interruption_loudness <= 100:
+            parser.error("--interruption-loudness must be 0-100")
+    if args.voice_strategy == "realtime":
+        voice = args.voice or REALTIME_DEFAULT_VOICE
+        if voice not in REALTIME_VOICES:
+            parser.error(f"--voice {voice} is not a realtime voice; use one of: {', '.join(REALTIME_VOICES)}")
+    elif args.voice_strategy == "collaborative":
+        voice = args.voice or "voice.heart"
+        if voice not in COLLABORATIVE_VOICES:
+            parser.error(f"--voice {voice} is not a collaborative voice; use one of: {', '.join(COLLABORATIVE_VOICES)}")
+    return args
+
+
+def build_create_params(args):
+    """The POST /v1/calls body for the parsed join.py options."""
+    create_params = {
+        "meet_url": args.meet_url,
+        "bot_name": args.bot_name,
+        "mode": args.mode,
+        "voice_strategy": args.voice_strategy,
+        "transcription": args.transcription,
+    }
+
+    if args.mode != "audio" and not args.template:
+        if args.webpage_url:
+            create_params["webpage_url"] = args.webpage_url
+        else:
+            create_params["ui_port"] = args.port
+        if args.screenshare_url:
+            create_params["screenshare_url"] = args.screenshare_url
+        else:
+            create_params["screenshare_port"] = args.screenshare_port
+
+    if args.template:
+        create_params["ui_template"] = args.template
+    if args.reservation_id:
+        create_params["reservation_id"] = args.reservation_id
+
+    zoom_ids = [c.strip() for c in args.zoom_connections.split(",") if c.strip()]
+    if args.zoom_join != "auto" or zoom_ids:
+        create_params["zoom"] = {"join_method": args.zoom_join}
+        if zoom_ids:
+            create_params["zoom"]["connection_ids"] = zoom_ids
+
+    if args.max_duration > 0:
+        create_params["max_duration"] = args.max_duration * 60000
+    if args.alone_timeout > 0:
+        create_params["alone_timeout"] = args.alone_timeout * 1000
+    if args.silence_timeout > 0:
+        create_params["silence_timeout"] = args.silence_timeout * 1000
+
+    if args.voice_strategy == "collaborative":
+        trigger_words = [w.strip() for w in args.trigger_words.split(",") if w.strip()]
+        create_params["collaborative"] = {
+            "trigger_words": trigger_words,
+            "barge_in_prevention": args.barge_in_prevention == "on",
+            "voice": args.voice or "voice.heart",
+            "context": args.context,
+        }
+    elif args.voice_strategy == "realtime":
+        # The realtime voice hears and transcribes the meeting itself.
+        create_params["transcription"] = False
+        realtime = {
+            "voice": args.voice or REALTIME_DEFAULT_VOICE,
+            "trigger_words": [w.strip() for w in args.trigger_words.split(",") if w.strip()],
+            "audience": args.audience,
+            "search": args.search == "on",
+            "vad_confirm_ms": INTERRUPTION_WINDOW_MS,
+            "vad_min_loud_frames": loud_frames(55 if args.interruption_loudness is None else args.interruption_loudness),
+        }
+        if args.context:
+            realtime["context"] = args.context
+        langs = [l.strip() for l in args.languages.split(",") if l.strip()]
+        if langs:
+            realtime["languages"] = langs
+        create_params["realtime"] = realtime
+    return create_params
 
 
 async def main():
@@ -93,52 +203,7 @@ async def main():
 
     if call_id is None:
         # Create call.
-        create_params = {
-            "meet_url": args.meet_url,
-            "bot_name": args.bot_name,
-            "mode": args.mode,
-            "voice_strategy": args.voice_strategy,
-            "transcription": args.transcription,
-        }
-
-        if args.mode != "audio" and not args.template:
-            if args.webpage_url:
-                create_params["webpage_url"] = args.webpage_url
-            else:
-                create_params["ui_port"] = args.port
-            if args.screenshare_url:
-                create_params["screenshare_url"] = args.screenshare_url
-            else:
-                create_params["screenshare_port"] = args.screenshare_port
-
-        if args.template:
-            create_params["ui_template"] = args.template
-
-        if args.reservation_id:
-            create_params["reservation_id"] = args.reservation_id
-
-        zoom_ids = [c.strip() for c in args.zoom_connections.split(",") if c.strip()]
-        if args.zoom_join != "auto" or zoom_ids:
-            create_params["zoom"] = {"join_method": args.zoom_join}
-            if zoom_ids:
-                create_params["zoom"]["connection_ids"] = zoom_ids
-
-        if args.voice_strategy == "collaborative":
-            trigger_words = [w.strip() for w in args.trigger_words.split(",") if w.strip()]
-            create_params["collaborative"] = {
-                "trigger_words": trigger_words,
-                "context": args.context,
-            }
-        elif args.voice_strategy == "realtime":
-            # The realtime voice hears and transcribes the meeting itself.
-            create_params["transcription"] = False
-            create_params["realtime"] = {
-                "trigger_words": [w.strip() for w in args.trigger_words.split(",") if w.strip()],
-                "context": args.context,
-                "audience": args.audience,
-            }
-            if args.voice:
-                create_params["realtime"]["voice"] = args.voice
+        create_params = build_create_params(args)
 
         try:
             result = await client.create_call(**create_params)
