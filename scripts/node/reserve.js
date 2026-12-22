@@ -81,6 +81,7 @@ function request(method, path, body) {
       headers['Content-Length'] = data.length;
     }
     const req = lib.request(url, { method, headers, timeout: 30000 }, (res) => {
+      res.setEncoding('utf8'); // a letter can be split over two pieces
       let raw = '';
       res.on('data', (c) => (raw += c));
       res.on('end', () => {

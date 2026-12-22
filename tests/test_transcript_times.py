@@ -30,20 +30,10 @@ def test_times_only_in_the_file(cmd, stdout, tmp_path):
             await srv.ws.send_json(e)
         read = lambda: transcript(json.loads(l) for l in out.read_text().splitlines()) if out.exists() else []
         await T.until(lambda: len(read()) == 3, "three lines in the file", bridge)
-        assert read() == [{**LINES[0], "timestamp": "2026-12-16T11:37:50.123Z"},
-                          {**LINES[1], "timestamp": "2026-12-16T11:37:53.400Z"}, LINES[2]]
+        *known, unknown = read()
+        assert known == [{**LINES[0], "timestamp": "2026-12-16T11:37:50.123Z"},
+                         {**LINES[1], "timestamp": "2026-12-16T11:37:53.400Z"}]
+        assert unknown.pop("timestamp") and unknown == LINES[2]  # no time from the server: the time of writing
         await asyncio.sleep(0.2)
         assert transcript(bridge.events) == (LINES if stdout else [])
     T.scenario([*cmd, "--output", str(out), *(["--transcript-events"] if stdout else [])], body)
-
-
-@pytest.mark.parametrize("cmd", T.BRIDGES)
-def test_collaborative_is_unchanged(cmd, tmp_path):
-    out = tmp_path / "events.jsonl"
-
-    async def body(srv, bridge):
-        await srv.ws.send_json(ANSWER)
-        await T.until(lambda: transcript(bridge.events), "voice.text", bridge)
-        assert transcript(bridge.events) == [LINES[1]]
-        assert transcript(json.loads(l) for l in out.read_text().splitlines()) == [LINES[1]]
-    T.scenario([*cmd, "--output", str(out), "--voice-strategy", "collaborative"], body)

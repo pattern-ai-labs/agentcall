@@ -350,12 +350,14 @@ function emitFile(event) {
   }
 }
 
-// Realtime transcript line: the --output file gets it with the time it was spoken. stdout
-// (only with --transcript-events) gets it without: every character there costs the agent tokens.
-function emitTranscript(line, timestamp, toStdout) {
+const now = () => new Date().toISOString();
+
+// A line of the conversation: the --output file gets it with the time it was said (the time of
+// writing if unknown), stdout without: every character there costs the agent tokens.
+// Realtime: on stdout only with --transcript-events.
+function emitTranscript(line, timestamp, toStdout = true) {
   if (toStdout) console.log(JSON.stringify(line));
-  const spoken = lineTime(timestamp);
-  emitFile(spoken ? { ...line, timestamp: spoken } : line);
+  emitFile({ ...line, timestamp: lineTime(timestamp) || now() });
 }
 
 function emitErr(msg) {
@@ -436,6 +438,7 @@ class VADBuffer {
     this.cooldownMs = cooldown * 1000;
     this.pending = [];
     this.speaker = 'User';
+    this.timestamp = undefined; // when the first pending piece was said
     this.cooldownTimer = null;
     this.idleResolvers = [];
     this.isIdle = true;
@@ -443,10 +446,11 @@ class VADBuffer {
     this.onComplete = onComplete;
   }
 
-  onTranscriptFinal(speaker, text) {
+  onTranscriptFinal(speaker, text, timestamp) {
     text = text.trim();
     if (!text) return;
     const wasEmpty = this.pending.length === 0;
+    if (wasEmpty) this.timestamp = timestamp;
     this.pending.push(text);
     this.speaker = speaker;
     this._cancelCooldown();
@@ -488,7 +492,7 @@ class VADBuffer {
       const combined = this.pending.join(' ');
       const speaker = this.speaker;
       this.pending = [];
-      await this.onComplete(speaker, combined);
+      await this.onComplete(speaker, combined, this.timestamp);
     }
   }
 
@@ -498,7 +502,7 @@ class VADBuffer {
       const combined = this.pending.join(' ');
       const speaker = this.speaker;
       this.pending = [];
-      await this.onComplete(speaker, combined);
+      await this.onComplete(speaker, combined, this.timestamp);
     }
     this.isIdle = true;
     const resolvers = this.idleResolvers;
@@ -1006,8 +1010,8 @@ async function main() {
   // Collaborative: off — voice intelligence sends the real voice states.
   // Realtime: off too — the backend sends thinking / speaking / listening.
   const autoThinking = (opts.collaborative || opts.realtime) ? null : new AutoThinking((payload) => safeSend(payload));
-  const vad = new VADBuffer(opts.vadTimeout, async (speaker, text) => {
-    emit({ event: 'user.message', speaker, text });
+  const vad = new VADBuffer(opts.vadTimeout, async (speaker, text, timestamp) => {
+    emitTranscript({ event: 'user.message', speaker, text }, timestamp);
     if (autoThinking) await autoThinking.trigger();
   });
 
@@ -1025,6 +1029,7 @@ async function main() {
   // ── State ──
   const botNameLower = botName.toLowerCase();
   let isSpeaking = false;
+  let ready = ''; // who told us that the bot is in: 'event' (call.bot_ready) or 'state' (call.state)
   let greeted = false;
   const participants = new Set();
   let done = false;
@@ -1088,7 +1093,10 @@ async function main() {
         // Re-check after gate wait: a long-parked task may have been
         // bypassed by an interrupt that fired while we waited.
         if (mySeq !== interruptSeq) return;
-        await safeSend(payload);
+        if (await safeSend(payload)) {
+          // Only in the file (the agent knows its own words): for the transcript.
+          emitFile({ event: 'bot.said', text: payload.text, timestamp: now() });
+        }
       })
       .catch(e => emitErr(`tts task: ${e.message || e}`));
   }
@@ -1308,7 +1316,7 @@ async function main() {
       }
       const chat = { type: 'meeting.send_chat', message: msgText };
       if (requestId) chat.request_id = requestId; // comes back in chat.failed
-      await safeSend(chat);
+      if (await safeSend(chat) && msgText) emitFile({ event: 'bot.chat', message: msgText, timestamp: now() });
 
     } else if (command === 'raise_hand') {
       emitCommandAck(command, requestId);
@@ -1380,6 +1388,15 @@ async function main() {
     screenshareState.run(() => screenshareCommand('screenshare.start', { port }));
   }
 
+  function botIsIn(event, from) {
+    const told = ready;
+    if (from === 'state' && told) return;
+    ready = from;
+    if (told === 'state') return; // both arrived: the agent knows already
+    emit(botReadyEvent(event, callId));
+    emitErr('Bot joined the meeting' + (event.zoom_name ? ` on behalf of ${event.zoom_name}` : ''));
+  }
+
   // ── Wire up WebSocket event handlers ──
   function wireWS(socket) {
     keepAlive(socket);
@@ -1398,12 +1415,14 @@ async function main() {
         emit({ event: 'call.bot_waiting_room', call_id: callId });
         emitErr('Bot is in the waiting room — waiting to be admitted');
       } else if (eventType === 'call.bot_ready') {
-        emit(botReadyEvent(event, callId));
+        botIsIn(event, 'event');
         shareFirstScreen();
-        emitErr('Bot joined the meeting' + (event.zoom_name ? ` on behalf of ${event.zoom_name}` : ''));
       } else if (eventType === 'call.state') {
         // Sent on every connect, so it also tells us when we missed call.bot_ready.
-        if (event.status === 'bot_ready') shareFirstScreen();
+        if (event.status === 'bot_ready') {
+          botIsIn(event, 'state');
+          shareFirstScreen();
+        }
       } else if (eventType === 'call.zoom_rejoining') {
         // Zoom: the person the bot joined for left; Zoom removed the bot.
         screenshareState.botAway = true;
@@ -1456,7 +1475,7 @@ async function main() {
         // botName: a participant who shares the bot's display name is still
         // a real human and the agent must hear them.
         if (!text) return;
-        vad.onTranscriptFinal(speaker, text);
+        vad.onTranscriptFinal(speaker, text, event.timestamp);
       } else if (eventType === 'transcript.partial') {
         // Drive the barge-in state machine: STT detected speech.
         bargeIn.onPartial();
@@ -1479,10 +1498,10 @@ async function main() {
             // suppress (echo)
           } else {
             // bot-named participant sent a NEW chat — forward
-            emit({ event: 'chat.received', sender, message });
+            emitTranscript({ event: 'chat.received', sender, message }, event.timestamp);
           }
         } else {
-          emit({ event: 'chat.received', sender, message });
+          emitTranscript({ event: 'chat.received', sender, message }, event.timestamp);
         }
       } else if (eventType === 'screenshare.started') {
         screenshareState.markStarted();  // idempotent confirmation
@@ -1562,7 +1581,8 @@ async function main() {
         emit(backendReply(event));
       } else if (eventType === 'voice.text') {
         const line = { event: 'voice.text', text: event.text || '' };
-        if (opts.realtime) emitTranscript(line, event.timestamp, opts.transcriptEvents); else emit(line);
+        // Realtime: stdout only on request, it is in agent.request's transcript anyway.
+        emitTranscript(line, event.timestamp, !opts.realtime || opts.transcriptEvents);
       } else if (eventType === 'voice.state') {
         // Chatty (every state change) — only with --voice-events.
         if ((opts.collaborative || opts.realtime) && opts.voiceEvents) emit({ event: 'voice.state', state: event.state || '' });

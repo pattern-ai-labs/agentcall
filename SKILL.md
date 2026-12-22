@@ -155,7 +155,6 @@ python scripts/python/bridge.py "<meet-url>" --name "Juno" --voice-strategy real
 | `--bot-name` | `Agent` | Display name in the meeting participant list |
 | `--port` | `3000` | Local port for webpage modes (your UI server) |
 | `--screenshare-port` | `3001` | Local port for screenshare content |
-| `--template` | `pattern` | Built-in UI: `pattern` (default, radial sunburst with per-state colors and the work-in-progress task list), `ring` (neon ring), `orb`, `avatar`, `dashboard`, `blank`, `voice-agent` (no local server needed) |
 | `--transcription` | on | Real-time `transcript.final` and `transcript.partial` events. Required for most workflows. Disable with `--no-transcription` to save STT billing if you only need lifecycle events. |
 | `--trigger-words` | | Comma-separated aliases for collaborative and realtime mode: `june,juno,hey june` |
 | `--context` | | Initial context for voice intelligence (collaborative: max 4000 chars; realtime: max 10,000 characters) |
@@ -800,6 +799,18 @@ Use either form consistently in a session. The bridge emits `command.ack` for
 accepted stdin commands and `command.error` for unknown commands, so a missing
 ack/error means the command line did not reach the running bridge process.
 
+**Where each command works** (– = refused as unknown, or without effect):
+
+| Command | `bridge.*` | `bridge-visual.*` | `run.sh` |
+| --- | --- | --- | --- |
+| `tts.speak` | yes | yes | yes |
+| `inject.natural`, `inject.verbatim`, `trigger.speak`, `voice.contribute`, `voice.context_update` | yes | yes | yes |
+| `tasks.set` | realtime | yes | realtime |
+| `meeting.send_chat`, `meeting.raise_hand`, `meeting.mic`, `meeting.leave`, `screenshot.take` | yes | yes | yes |
+| `screenshare.start`, `screenshare.stop` | – | yes | yes |
+| `screenshare.swap`, `webpage.open`, `webpage.close`, `set_state` | – | yes | – |
+| `tts.generate`, `audio.inject`, `audio.clear`, `capture.start`, `capture.stop`, `voice.state_update`, `events.replay` | – | – | yes |
+
 ### Realtime (realtime only)
 **In realtime, use only these commands:** `inject.natural` (with the `request_id` to answer an `agent.request`, without it to say something now), `voice.context_update` and `tasks.set` — plus chat, leave, mic, screenshot, screenshare and webpage commands. The bridge refuses `tts.speak`, `inject.verbatim`, `trigger.speak` and `voice.contribute` in realtime with `command.error` (and `tts.error` for `tts.speak`).
 ```json
@@ -854,7 +865,8 @@ ago. No errors in 30 minutes. CPU 45%. Memory 62%..."
 
 ### TTS (direct mode)
 
-**Unified command** — `tts.generate` with a `destination` field:
+Speak with `tts.speak`; it works everywhere (see below). With `run.sh` you can also choose where the
+audio goes: `tts.generate` with a `destination` field:
 ```json
 {"type": "tts.generate", "text": "Hello everyone!", "voice": "af_heart", "speed": 1.0, "destination": "meeting"}  (speed 1.0 recommended)
 {"type": "tts.generate", "text": "Welcome.", "voice": "bf_emma", "destination": "agent"}
@@ -866,7 +878,7 @@ ago. No errors in 30 minutes. CPU 45%. Memory 62%..."
 - `"agent"` — return raw 24kHz PCM chunks to you via `tts.audio` events (you decide what to do).
 - `"webpage"` — send raw 24kHz to your webpage via tunnel (browser plays it).
 
-**Shortcut:** `tts.speak` auto-detects the correct destination based on mode:
+**`tts.speak`** picks the destination by mode:
 ```json
 {"type": "tts.speak", "text": "Hello everyone!", "voice": "af_heart", "speed": 1.0}
 ```
@@ -895,7 +907,7 @@ aloud. TTS reads unknown chars by Unicode name (`^` → "circumflex",
 symbols. Spell out numbers and money (`"2.4 million"`, not `"$2.4M"`).
 URLs/code/errors → `send_chat`.
 
-### Raw Audio (direct mode)
+### Raw Audio (direct mode, `run.sh` only)
 ```json
 {"type": "audio.inject", "data": "base64-pcm-16khz-16bit-mono..."}
 {"type": "audio.clear"}
@@ -910,18 +922,30 @@ burst — see [Bring Your Own Voice](references/guides/bring-your-own-voice.md).
 {"type": "meeting.mic", "action": "on"}
 {"type": "meeting.leave"}
 {"type": "screenshot.take", "request_id": "req-1"}
-{"type": "capture.start", "interval_ms": 1000}
-{"type": "capture.stop"}
+```
+
+**Screenshare** (`bridge-visual.*`; `run.sh` takes only `url` and has no `swap`):
+```json
 {"type": "screenshare.start", "url": "https://your-slides.com"}
 {"type": "screenshare.start", "port": 3001}
 {"type": "screenshare.swap", "url": "https://different-page.com"}
 {"type": "screenshare.swap", "port": 3002}
 {"type": "screenshare.stop"}
+```
+
+**Avatar state:** `bridge-visual.*` take `set_state`, `run.sh` takes `voice.state_update`:
+```json
+{"command": "set_state", "state": "thinking"}
 {"type": "voice.state_update", "state": "thinking"}
+```
+Both set the avatar's voice state by hand in direct mode (webpage modes only). Broadcast as `voice.state` event to all connected clients including the avatar template. States: `listening`, `actively_listening`, `thinking`, `waiting_to_speak`, `speaking`, `interrupted`, `contextually_aware`. Note: `speaking` and `listening` are set automatically around `tts.speak` — use this for custom states like `thinking` while processing.
+
+**`run.sh` only:**
+```json
+{"type": "capture.start", "interval_ms": 1000}
+{"type": "capture.stop"}
 {"type": "events.replay"}
 ```
-`voice.state_update` manually sets the avatar's voice state in direct mode (webpage modes only). Broadcast as `voice.state` event to all connected clients including the avatar template. States: `listening`, `actively_listening`, `thinking`, `waiting_to_speak`, `speaking`, `interrupted`, `contextually_aware`. Note: `speaking` and `listening` are set automatically around `tts.speak` — use this for custom states like `thinking` while processing.
-
 `events.replay` requests buffered events for crash recovery. Returns last 200 events or 5 minutes. See Crash Recovery section.
 
 ## Default Behavior: Active Participation
@@ -996,6 +1020,9 @@ whole file all the time (it burns tokens). Instead: watch it for keywords with a
 e.g. `tail -f "$EVENTS" | grep --line-buffered -i -E '"event": ?"user\.message".*(action item|follow[- ]?up|to-?do|deadline|remind|send|by (monday|tuesday|wednesday|thursday|friday|tomorrow|end of))'`;
 or glance at the new lines when an `agent.request` arrives; and read it once at the end for action
 items and decisions. In realtime this file is the only full transcript — always pass `--output`.
+Optional: `python scripts/python/transcript.py "$EVENTS" --output meeting.txt` (or `node
+scripts/node/transcript.js`) writes only the conversation, with names, times and chat, into a new file:
+much shorter to read. The events file stays as it is.
 Commands: only `inject.natural`, `voice.context_update`, `tasks.set` (+ chat, leave, mic, screenshot,
 screenshare, webpage). Details: [Realtime Mode Guide](references/guides/realtime-mode.md).
 
@@ -1761,7 +1788,8 @@ ALGORITHM (event-driven — no polling, no sleep):
       5. Remove the task from tasks.set. Answer within about 90 seconds, or send another status update.
 
 4. After EXIT: kill bridge PID; read the events file first if you need the meeting record (action
-   items, decisions — in realtime it is the only full transcript), keep it if the user wants it, then
+   items, decisions — in realtime it is the only full transcript; optional: `transcript.py` /
+   `transcript.js` turns it into a short readable transcript), keep it if the user wants it, then
    delete the events + commands files; fetch transcript if needed
 
 RULES:
@@ -1992,11 +2020,13 @@ See [Crash Recovery Guide](references/guides/crash-recovery.md) for full example
 
 ## Built-in UI Templates
 
-Use `--template` instead of `--port` to use a built-in template (no local server needed):
+`bridge-visual.py` / `bridge-visual.js` show one of these as the bot's camera picture: `--template ring`
+(no local server needed). `run.sh` has no `--template`; it shows your own page.
 
 | Template | Description |
 |----------|-------------|
-| `ring` | **Default.** Neon ring with glow, pulses on speak/think, 7 voice state colors |
+| `pattern` | **Default.** Radial sunburst with a color per state, a readable label and the agent's task list |
+| `ring` | Neon ring with glow, pulses on speak/think, 7 voice state colors, bot name and task list |
 | `orb` | Pulsing filled orb that reacts to voice state (8 colors) |
 | `avatar` | Circular avatar image with all 7 voice states + status text |
 | `dashboard` | Participant list + live transcript + connection status (monitor tool) |

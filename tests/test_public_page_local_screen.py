@@ -123,7 +123,7 @@ def test_shares_although_bot_ready_was_missed(cmd, tmp_path, slides, monkeypatch
         pytest.skip("node / ws not installed")
     join = "join" in cmd[-1]
     monkeypatch.setattr(J if join else T, "Server" if join else "FakeAgentCall",
-                        with_public_page(J.Server if join else StateServer))
+                        with_public_page(J.Server if join else T.StateServer))
 
     async def body(srv, script, *_):
         await until(lambda: srv.ws and srv.tunnel, "both connections", script)
@@ -138,13 +138,3 @@ def test_shares_although_bot_ready_was_missed(cmd, tmp_path, slides, monkeypatch
         J.scenario(cmd, tmp_path, body, ["--mode", "webpage-av-screenshare", *extra])
     else:
         T.scenario([*cmd, *extra], body)
-
-
-class StateServer(T.FakeAgentCall):
-    """Sends call.state on every connection, like the real one."""
-    def __init__(self):
-        super().__init__()
-        self.call_status = "bot_joining"
-
-    async def _hello(self, ws):
-        await ws.send_json({"event": "call.state", "status": self.call_status})

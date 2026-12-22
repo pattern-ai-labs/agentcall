@@ -27,7 +27,6 @@ export function parseArgs(args = process.argv.slice(2)) {
     botName: 'Agent',
     port: 3000,
     screensharePort: 0, // 3001 unless given
-    template: '',
     webpageURL: '',
     screenshareURL: '',
     transcription: true,
@@ -55,7 +54,11 @@ export function parseArgs(args = process.argv.slice(2)) {
     else if (arg === '--bot-name') opts.botName = args[++i];
     else if (arg === '--port') opts.port = parseInt(args[++i]);
     else if (arg === '--screenshare-port') opts.screensharePort = parseInt(args[++i]);
-    else if (arg === '--template') opts.template = args[++i];
+    else if (arg === '--template') {
+      console.error('run.sh has no --template: bridge-visual.js shows the built-in designs, e.g. '
+        + 'node scripts/node/bridge-visual.js <meet-url> --template ring');
+      process.exit(1);
+    }
     else if (arg === '--webpage-url') opts.webpageURL = args[++i];
     else if (arg === '--screenshare-url') opts.screenshareURL = args[++i];
     else if (arg === '--transcription') opts.transcription = true;
@@ -122,7 +125,7 @@ export function buildCreateParams(opts) {
     transcription: opts.transcription,
   };
 
-  if (opts.mode !== 'audio' && !opts.template) {
+  if (opts.mode !== 'audio') {
     if (opts.webpageURL) {
       params.webpage_url = opts.webpageURL;
     } else {
@@ -134,7 +137,6 @@ export function buildCreateParams(opts) {
       params.screenshare_port = opts.screensharePort || 3001;
     }
   }
-  if (opts.template) params.ui_template = opts.template;
   if (opts.reservationID) params.reservation_id = opts.reservationID;
   const zoomIds = opts.zoomConnections.split(',').map(c => c.trim()).filter(Boolean);
   if (opts.zoomJoin !== 'auto' || zoomIds.length) {
@@ -251,9 +253,9 @@ async function main() {
     }
   }
 
-  // Start tunnel client if needed (not for public URLs or templates).
+  // Start tunnel client if needed (not for public URLs).
   let tunnelClient = null;
-  const localPage = opts.mode !== 'audio' && !opts.template && !opts.webpageURL;
+  const localPage = opts.mode !== 'audio' && !opts.webpageURL;
   // A public page, but the shared screen comes from this computer: the tunnel is only for the screen.
   const localScreen = opts.mode === 'webpage-av-screenshare' && opts.webpageURL && opts.screensharePort && !opts.screenshareURL;
   let shareURL = localScreen ? result?.screenshare_tunnel_url : ''; // shared once the bot has joined

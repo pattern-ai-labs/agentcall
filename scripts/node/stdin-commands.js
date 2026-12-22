@@ -181,7 +181,7 @@ export function realtimeConfig(opts) {
 // When a transcript line was spoken, in milliseconds (the backend sends up to nanoseconds);
 // '' if unknown.
 export function lineTime(timestamp) {
-  if (!timestamp || typeof timestamp !== 'string') return '';
+  if (typeof timestamp !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(timestamp)) return '';
   const [seconds, fraction = ''] = timestamp.replace(/Z$/, '').split('.');
   return `${seconds}.${(fraction + '000').slice(0, 3)}Z`;
 }
