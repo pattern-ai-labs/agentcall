@@ -43,6 +43,7 @@ function post(url, body, token = '') {
     const headers = { 'Content-Type': 'application/json', 'Content-Length': data.length };
     if (token) headers.Authorization = `Bearer ${token}`;
     const req = lib.request(url, { method: 'POST', headers, timeout: 30000 }, (res) => {
+      res.setEncoding('utf8'); // a letter can be split over two pieces
       let raw = '';
       res.on('data', (c) => (raw += c));
       res.on('end', () => {

@@ -129,6 +129,16 @@ class FakeAgentCall:
         return [c["type"].split(".")[1] for c in self.commands if c["type"].startswith("screenshare.")]
 
 
+class StateServer(FakeAgentCall):
+    """Sends call.state on every connection, like the real one."""
+    def __init__(self):
+        super().__init__()
+        self.call_status = "bot_joining"
+
+    async def _hello(self, ws):
+        await ws.send_json({"event": "call.state", "status": self.call_status})
+
+
 class Bridge:
     def __init__(self, cmd, srv):
         self.cmd, self.srv, self.events, self.err = cmd, srv, [], ""
@@ -155,7 +165,7 @@ class Bridge:
 
     async def _err(self):
         async for line in self.p.stderr:
-            self.err += line.decode()
+            self.err += line.decode(errors="replace")  # Windows writes its own character set
 
     async def send(self, **cmd):
         self.p.stdin.write((json.dumps(cmd) + "\n").encode())
@@ -317,4 +327,43 @@ def test_a_newer_share_wins(cmd, slides):
         await asyncio.sleep(3)
         assert srv.shares() == ["start", "stop", "start"]
         assert srv.commands[-1]["url"] == "https://example.com/other"
+    scenario(cmd, body)
+
+
+@pytest.mark.parametrize("cmd", BRIDGES)
+def test_agent_hears_that_the_bot_is_in_although_we_were_offline(cmd, monkeypatch):
+    """The bot joined during the drop: call.state (sent on every connect) tells it, once."""
+    monkeypatch.setitem(globals(), "FakeAgentCall", StateServer)
+
+    async def body(srv, bridge):
+        await asyncio.sleep(0.3)
+        assert "call.bot_ready" not in bridge.names()  # still joining
+        await srv.offline()
+        srv.call_status = "bot_ready"
+        await srv.online()
+        await until(lambda: "call.bot_ready" in bridge.names(), "call.bot_ready", bridge, 10)
+        assert bridge.events[-1] == {"event": "call.bot_ready", "call_id": CALL}
+        await srv.ws.send_json({"event": "call.bot_ready"})  # both arrive when the bot joins at that very moment
+        await srv.offline()
+        await srv.online()
+        await until(lambda: srv.command_lines == 3, "the third connection", bridge)
+        await asyncio.sleep(0.5)
+        assert bridge.names().count("call.bot_ready") == 1
+    scenario(cmd, body)
+
+
+@pytest.mark.parametrize("cmd", BRIDGES)
+def test_a_drop_after_the_bot_joined_is_no_second_bot_ready(cmd, monkeypatch):
+    monkeypatch.setitem(globals(), "FakeAgentCall", StateServer)
+
+    async def body(srv, bridge):
+        srv.call_status = "bot_ready"
+        await srv.ws.send_json({"event": "call.bot_ready", "zoom_name": "Ann"})
+        await until(lambda: "call.bot_ready" in bridge.names(), "call.bot_ready", bridge)
+        await srv.offline()
+        await srv.online()
+        await until(lambda: srv.command_lines == 2, "the second connection", bridge)
+        await asyncio.sleep(0.5)
+        assert [e for e in bridge.events if e["event"] == "call.bot_ready"] == [
+            {"event": "call.bot_ready", "call_id": CALL, "zoom_name": "Ann"}]
     scenario(cmd, body)

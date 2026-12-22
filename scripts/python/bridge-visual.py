@@ -250,19 +250,23 @@ def emit_file(event: dict):
 
 def _line_time(timestamp) -> str:
     """When a line was spoken, in milliseconds (the backend sends up to nanoseconds); "" if unknown."""
-    if not timestamp or not isinstance(timestamp, str):
+    if not isinstance(timestamp, str) or not _re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", timestamp):
         return ""
     seconds, _, fraction = timestamp.rstrip("Z").partition(".")
     return f"{seconds}.{(fraction + '000')[:3]}Z"
 
 
-def emit_transcript(line: dict, timestamp, to_stdout: bool):
-    """Realtime transcript line: the --output file gets it with the time it was spoken. stdout
-    (only with --transcript-events) gets it without: every character there costs the agent tokens."""
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def emit_transcript(line: dict, timestamp, to_stdout: bool = True):
+    """A line of the conversation: the --output file gets it with the time it was said (the time of
+    writing if unknown), stdout without: every character there costs the agent tokens.
+    Realtime: on stdout only with --transcript-events."""
     if to_stdout:
         print(json.dumps(line), flush=True)
-    spoken = _line_time(timestamp)
-    emit_file({**line, "timestamp": spoken} if spoken else line)
+    emit_file({**line, "timestamp": _line_time(timestamp) or _now()})
 
 
 def _emit_command_error(command: str, message: str, request_id: str = ""):
@@ -441,6 +445,7 @@ class VADBuffer:
         self.cooldown = cooldown
         self.pending: list[str] = []
         self.speaker: str = "User"
+        self.timestamp = None  # when the first pending piece was said
         self._cooldown_task: Optional[asyncio.Task] = None
         self._emit_task: Optional[asyncio.Task] = None
         # _idle is set when state == IDLE (cooldown elapsed). The emit task
@@ -448,14 +453,16 @@ class VADBuffer:
         # buffered utterance.
         self._idle = asyncio.Event()
         self._idle.set()
-        self.on_complete = None  # callback: async fn(speaker, text)
+        self.on_complete = None  # callback: async fn(speaker, text, timestamp)
 
-    def on_transcript_final(self, speaker: str, text: str):
+    def on_transcript_final(self, speaker: str, text: str, timestamp=None):
         """STT emitted end-of-utterance — append text and (re)start cooldown."""
         text = text.strip()
         if not text:
             return
         was_empty = not self.pending
+        if was_empty:
+            self.timestamp = timestamp
         self.pending.append(text)
         self.speaker = speaker
         # → COOLDOWN: restart the timer; an earlier emit task (if any) keeps
@@ -493,7 +500,7 @@ class VADBuffer:
                 combined = " ".join(self.pending)
                 speaker = self.speaker
                 self.pending.clear()
-                await self.on_complete(speaker, combined)
+                await self.on_complete(speaker, combined, self.timestamp)
         except asyncio.CancelledError:
             pass
 
@@ -507,7 +514,7 @@ class VADBuffer:
             combined = " ".join(self.pending)
             speaker = self.speaker
             self.pending.clear()
-            await self.on_complete(speaker, combined)
+            await self.on_complete(speaker, combined, self.timestamp)
         # Reset to IDLE so a post-flush final (defensive) would behave sanely.
         self._idle.set()
 
@@ -1405,7 +1412,9 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
                         gate_raise_hand.cancel()
             if done_event.is_set():
                 return
-            await client.send(payload)
+            if await client.send(payload):
+                # Only in the file (the agent knows its own words): for the transcript.
+                emit_file({"event": "bot.said", "text": payload["text"], "timestamp": _now()})
 
     def schedule_tts(payload: dict):
         task = asyncio.create_task(forward_tts_with_gate(payload))
@@ -1535,7 +1544,8 @@ async def read_stdin(client: APIClient, done_event: asyncio.Event,
                 chat = {"type": "meeting.send_chat", "message": msg_text}
                 if request_id:
                     chat["request_id"] = request_id  # comes back in chat.failed
-                await client.send(chat)
+                if await client.send(chat) and msg_text:
+                    emit_file({"event": "bot.chat", "message": msg_text, "timestamp": _now()})
 
             elif command == "raise_hand":
                 _emit_command_ack(command, request_id)
@@ -1796,9 +1806,9 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
     # Realtime: off too — the backend sends thinking / speaking / listening.
     auto_thinking = None if (collaborative or realtime is not None) else AutoThinking(client)
 
-    async def on_user_complete(speaker: str, text: str):
+    async def on_user_complete(speaker: str, text: str, timestamp=None):
         """Called when VAD confirms user is done speaking."""
-        emit({"event": "user.message", "speaker": speaker, "text": text})
+        emit_transcript({"event": "user.message", "speaker": speaker, "text": text}, timestamp)
         if auto_thinking is not None:
             await auto_thinking.trigger()
 
@@ -1862,6 +1872,7 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
     # ── Track state ──
     bot_name_lower = bot_name.lower()
     is_speaking = False
+    ready = ""  # who told us that the bot is in: "event" (call.bot_ready) or "state" (call.state)
     greeted = False
     participants = set()
 
@@ -1887,7 +1898,10 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
 
                 elif event_type == "call.bot_ready" or event_type == "call.state" and event.get("status") == "bot_ready":
                     # call.state: sent on every connect, so it also tells us when we missed call.bot_ready.
-                    if event_type == "call.bot_ready":
+                    told = ready
+                    ready = "event" if event_type == "call.bot_ready" else ready or "state"
+                    # Not twice: after call.state, call.bot_ready is no news, and the other way round.
+                    if not told or (told == "event" and event_type == "call.bot_ready"):
                         emit(bot_ready_event(event, call_id))
                         emit_err("Bot joined the meeting" + (f" on behalf of {event['zoom_name']}" if event.get("zoom_name") else ""))
                     if first_screen:
@@ -1970,7 +1984,7 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                     if not text:
                         continue
 
-                    vad.on_transcript_final(speaker, text)
+                    vad.on_transcript_final(speaker, text, event.get("timestamp"))
 
                 # ── Transcript partial ──
                 elif event_type == "transcript.partial":
@@ -1998,7 +2012,8 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                         # text passes through correctly.
                         sent_chats.remove(message)
                     else:
-                        emit({"event": "chat.received", "sender": sender, "message": message})
+                        emit_transcript({"event": "chat.received", "sender": sender, "message": message},
+                                        event.get("timestamp"))
 
                 # ── Screenshare events ──
                 elif event_type == "screenshare.started":
@@ -2105,10 +2120,8 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
 
                 elif event_type == "voice.text":
                     line = {"event": "voice.text", "text": event.get("text", "")}
-                    if realtime is not None:  # stdout only on request: in agent.request's transcript anyway
-                        emit_transcript(line, event.get("timestamp"), transcript_events)
-                    else:
-                        emit(line)
+                    # Realtime: stdout only on request, it is in agent.request's transcript anyway.
+                    emit_transcript(line, event.get("timestamp"), realtime is None or transcript_events)
 
                 elif event_type == "voice.state":
                     # Chatty (every state change) — only with --voice-events.

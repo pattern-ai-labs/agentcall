@@ -65,6 +65,7 @@ function request(method, path) {
     const headers = { Authorization: `Bearer ${apiKey()}` };
     if (method === 'POST' || method === 'PUT') headers['Content-Length'] = 0;
     const req = lib.request(url, { method, headers, timeout: 30000 }, (res) => {
+      res.setEncoding('utf8'); // a letter can be split over two pieces
       let raw = '';
       res.on('data', (c) => (raw += c));
       res.on('end', () => {

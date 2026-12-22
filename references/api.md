@@ -322,7 +322,7 @@ On connect, receives `call.state` snapshot with current status.
 | `call.zoom_rejoined` | Zoom: the bot is back in the meeting | `call_id`, `zoom_connection_id`, `zoom_name` |
 | `call.reservation` | Call created with `reservation_id` | `call_id`, `reservation_id`, `result`: `claimed` (fast start) / `not_ready` / `exhausted` / `expired` / `unavailable` (normal start) |
 | `call.ended` | Call finished | `call_id`, `reason` (see [End Reasons](#end-reasons)); when the meeting provider ended it for a specific reason also `error_code` + `message` |
-| `call.state` | State snapshot (on WS connect/reconnect) | `call_id`, `status`, `mode`, `bot_name`, `voice_strategy`, `created_at`; collaborative calls also `voice` (`starting`/`connected`/`reconnecting`/`unavailable`) |
+| `call.state` | State snapshot (on WS connect/reconnect) | `call_id`, `status`, `mode`, `bot_name`, `voice_strategy`, `created_at`; collaborative and realtime calls also `voice` (`starting`/`connected`/`reconnecting`/`unavailable`) |
 | `call.transcript_ready` | Transcript available for download | `call_id`, `entries`, `transcript_url`, `expires_at` |
 | `call.credits_low` | Credits approaching zero | `call_id` |
 | `call.degraded` | Internal connection lost | `reason`: `voice_disconnected` |
@@ -346,12 +346,12 @@ On connect, receives `call.state` snapshot with current status.
 | `chat.sent` | Your message is in the meeting chat: `message`, `request_id`, `timestamp` (Google Meet) |
 | `chat.failed` | It was not posted: `message`, `request_id`, `reason`, `timestamp` (Google Meet). Reasons: `left`, `not_in_meeting`, `chat_unavailable`, `chat_box_missing`, `chat_disabled`, `not_confirmed`, `timeout`, `error`; treat unknown ones as a failure. `not_confirmed`: it may have been posted, so don't resend it automatically |
 
-### Voice Events (collaborative only)
+### Voice Events
 
 | Event | Fields |
 |-------|--------|
-| `voice.state` | `state`: one of 7 values (see below) |
-| `voice.text` | `text`: sentence the bot is speaking; realtime also `timestamp`: when the bot started it (UTC) |
+| `voice.state` | `state`: one of 7 values (see below). Collaborative: all 7; realtime: `listening`, `thinking`, `speaking`; direct (webpage modes): `speaking` / `listening` around your speech, or what you send with `voice.state_update` |
+| `voice.text` | Collaborative and realtime. `text`: sentence the bot is speaking; realtime also `timestamp`: when the bot started it (UTC) |
 
 **voice.state values:**
 - `listening` — idle, waiting to be addressed
@@ -368,9 +368,9 @@ On connect, receives `call.state` snapshot with current status.
 |-------|--------|------|
 | `tts.started` | `destination` | TTS generation began |
 | `tts.done` | `destination` | Audio finished playing |
-| `tts.error` | `reason` | `tts_unavailable` or `tts_interrupted` |
+| `tts.error` | `reason` | Speech failed: `tts_unavailable`, or `invalid destination: ...` |
 | `tts.webpage_audio` | `data` (base64 PCM 24kHz), `sentence_index`, `sentence_text`, `duration_ms` | Audio chunk for webpage to play (webpage modes only). `sentence_index`, `sentence_text`, and `duration_ms` are optional fields, present when sent via `tts.speak`. |
-| `tts.interrupted` | `sentence_index`, `elapsed_ms`, `reason` | Sent by webpage when interruption detected |
+| `tts.interrupted` | `reason`, `played[]`, `not_played[]` | A person cut the bot off (direct strategy, webpage modes; reported by the page). The lists hold the sentences people heard in full, and those that were cut or never started |
 | `tts.audio_clear` | (none) | Stop all audio playback immediately (interruption in webpage modes) |
 
 **`tts.webpage_audio`** — In webpage modes, audio from GetSun (collaborative voice intelligence)/AgentCall TTS arrives as base64 PCM chunks. Your webpage must decode and play them. Use `AgentCallAudio` for automatic queuing.
@@ -454,17 +454,20 @@ Use only these voice commands in realtime. The bridges refuse `tts.speak`, `inje
 Each command gets `command.ack` or `command.error` with a `reason`. Full guide:
 [Realtime Mode Guide](guides/realtime-mode.md).
 
-### TTS (direct mode)
+### TTS (direct mode only)
+
+In collaborative and realtime the bot has its own voice: use `inject.natural` there.
 
 | Command | Fields | Description |
 |---------|--------|-------------|
 | `tts.generate` | `text`, `voice`, `speed`, `destination` | Unified TTS — routes audio based on destination |
-| `tts.speak` | `text`, `voice`, `speed` | Shortcut for `tts.generate` with `destination: "meeting"` |
+| `tts.speak` | `text`, `voice`, `speed` | Speak in the meeting: picks the destination by mode (audio mode: `meeting`, webpage modes: `webpage`) |
 
 **Destinations:**
 - `"meeting"` — resample 24→16kHz, rechunk 20ms, inject into call (bot speaks in meeting)
-- `"agent"` (default) — return raw 24kHz PCM chunks via `tts.audio` events
-- `"webpage"` — send raw 24kHz to tunnel for browser playback
+- `"agent"` — return raw 24kHz PCM chunks via `tts.audio` events
+- `"webpage"` — send raw 24kHz to your page for browser playback
+- none — by mode, like `tts.speak`
 
 **Best practice:** Send text sentence by sentence for lowest latency (<1s to first audio):
 ```json
@@ -513,11 +516,15 @@ Use `GET /v1/tts/voices` for the full list.
 | `screenshare.start` | `url` | Start screensharing a URL |
 | `screenshare.stop` | (none) | Stop screensharing |
 
+To show something else: `screenshare.stop`, wait for `screenshare.stopped`, then `screenshare.start`.
+(`screenshare.swap` exists only in `bridge-visual.*`, which does this for you.)
+
 ### System Commands
 
 | Command | Description |
 |---------|-------------|
 | `events.replay` | Request replay of missed events (crash recovery). Returns last 200 events or 5 minutes. |
+| `voice.state_update` | `state`: sets the state your page shows in direct strategy, e.g. `thinking` (sent on as `voice.state`) |
 
 ---
 
@@ -586,8 +593,9 @@ Voice Intelligence above); meeting commands sent before the bot is connected ret
 
 | Command | Requires |
 |---------|----------|
-| `inject.verbatim`, `inject.natural`, `trigger.speak`, `voice.contribute`, `voice.context_update` | collaborative strategy (realtime: only `inject.natural` and `voice.context_update`) |
-| `tts.speak`, `tts.generate` | any strategy (AgentCall TTS) |
+| `inject.verbatim`, `inject.natural`, `trigger.speak`, `voice.contribute`, `voice.context_update` | collaborative strategy (in realtime use only `inject.natural` and `voice.context_update`) |
+| `tasks.set` | realtime strategy |
+| `tts.speak`, `tts.generate` | direct strategy |
 | `audio.inject` | audio mode, direct strategy |
 | `screenshare.start`, `screenshare.stop` | webpage-av-screenshare mode |
 | `audio.chunk` events | audio mode + `audio_streaming: true` |
@@ -637,7 +645,10 @@ Base plan: 6 hours, 1 concurrent call, all features.
 
 - [Collaborative Mode Guide](guides/collaborative-mode.md) — context system, inject patterns, background tasks, full examples
 - [Realtime Mode Guide](guides/realtime-mode.md) — the bot answers by itself and asks the agent with agent.request
+- [Bring Your Own Voice Guide](guides/bring-your-own-voice.md) — stream your own audio (e.g. ElevenLabs) with `audio.inject` (audio mode)
 - [Webpage Audio Guide](guides/webpage-audio.md) — audio queue, interruption handling, AgentCallAudio player, custom audio effects
+- [Webpage AV Guide](guides/webpage-av.md) — your own page as the bot's camera picture
+- [Webpage AV Screenshare Guide](guides/webpage-av-screenshare.md) — share slides and dashboards
 - [Interruption Handling Guide](guides/interruption-handling.md) — VAD, sentence tracking, resume patterns
 - [UI Templates Guide](guides/ui-templates.md) — all templates, voice states, mic setup, building custom pages
 - [Crash Recovery Guide](guides/crash-recovery.md) — event replay, deduplication, full recovery example

@@ -130,6 +130,28 @@ Tell your agent: *"Join this meeting: https://meet.google.com/abc-def-ghi"*
 - **Chat I/O** — send URLs, code, text that's hard to speak
 - **API key persistence** — saved to `~/.agentcall/config.json`, asked once
 
+## Readable Transcript
+
+With `--output meeting-events.jsonl`, a bridge writes everything that happens in the call to a file, including
+what the bot said and posted. To get only the conversation, during the call or afterwards:
+
+```bash
+python scripts/python/transcript.py meeting-events.jsonl --output meeting.txt --bot-name Juno
+node scripts/node/transcript.js meeting-events.jsonl --format markdown --output meeting.md
+```
+
+```
+Call call-550e8400, 2026-12-22, times in UTC
+10:00:01 Alice: Juno, how did the third quarter go?
+10:00:03 Juno: Revenue was 2.4 million.
+10:00:05 Juno: Enterprise was the main driver. (cut off)
+10:00:09 Juno (chat): https://example.com/q3
+```
+
+Without `--output` it prints to the screen. The events file is never changed, and an existing file is never
+overwritten. Whether the bot was interrupted is known in realtime (`[cut off]` after the words people heard) and
+for `bridge-visual` with the direct strategy (`(cut off)`, and `(not spoken)` for what never came).
+
 ## Agent Frameworks
 
 Works with any agent that can spawn a subprocess and read stdout:

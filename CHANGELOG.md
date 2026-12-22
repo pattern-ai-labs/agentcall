@@ -3,6 +3,38 @@
 Notable changes to the AgentCall `join-meeting` skill. The version is tracked in
 `.claude-plugin/plugin.json`.
 
+## [1.1.31] - 2026-12-22
+
+### Added
+- **Readable transcript:** `transcript.py` / `transcript.js` turn the `--output` file of a bridge into the
+  conversation: names, times, chat. Optional, always into a new file; the events file is never changed.
+  Thanks to @ameencaslam (#54, #55).
+- **The `--output` file holds the whole conversation in every voice strategy:** new lines `bot.said` (what the
+  bot said with `tts.speak`, once it is really sent) and `bot.chat` (its chat messages), and a `timestamp` on
+  everything people and the bot say. Stdout is unchanged.
+
+### Fixed
+- **All four bridges** tell the agent that the bot is in the meeting (`call.bot_ready`) also when the network
+  was down at that moment. The agent never heard of it before and could wait for the whole call.
+- **`run.sh` on Windows (Git Bash)** also finds Python under the name `python`; `python3` is often only
+  a link to the Microsoft Store there (#45).
+- **`run.sh` with Node** says clearly when Node is older than 18 or its package is broken, instead of
+  crashing later (#45).
+- **Client library:** a transcript in the `text` format works instead of ending in a JSON error, and a
+  request without an answer stops after 60 seconds instead of 5 minutes (#45).
+- **Node:** names with letters like "é" are no longer garbled in `zoom.js` (#45).
+- **`run.sh --template`** never worked. It now says so at once and names the script that shows the
+  built-in designs (`bridge-visual`), before a call is created.
+
+### Docs
+- **SKILL.md** has a table of which command works in which script, and names `pattern` as the default
+  design.
+- **API reference:** `tts.speak` / `tts.generate` are for the direct strategy, and the fields of
+  `tts.interrupted` and `tts.error` are right (#48).
+- **Guides:** interruptions as they work today, no "Click to start" button, the `pattern` and `ring`
+  designs (#48).
+- New `SECURITY.md` and `CONTRIBUTING.md` (#48).
+
 ## [1.1.30] - 2026-12-21
 
 ### Added

@@ -61,7 +61,7 @@ def parse_args(argv=None):
     parser.add_argument("--bot-name", default="Agent")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--screenshare-port", type=int, default=0, help="Local port of the shared screen (default 3001)")
-    parser.add_argument("--template", default="")
+    parser.add_argument("--template", help=argparse.SUPPRESS)  # only to say where it works
     parser.add_argument("--webpage-url", default="")
     parser.add_argument("--screenshare-url", default="")
     parser.add_argument("--transcription", action="store_true", default=True)
@@ -93,6 +93,9 @@ def parse_args(argv=None):
                         help="Zoom only: comma-separated connection ids (zoom.py list), up to 3 people who will attend")
     parser.add_argument("--api-url", default="https://api.agentcall.dev")
     args = parser.parse_args(argv)
+    if args.template is not None:
+        parser.error("run.sh has no --template: bridge-visual.py shows the built-in designs, e.g. "
+                     "python scripts/python/bridge-visual.py <meet-url> --template ring")
     if args.voice_strategy is None:
         # Without --voice-strategy, a direct TTS voice such as af_heart keeps direct.
         args.voice_strategy = "direct" if args.voice and args.voice not in REALTIME_VOICES else "realtime"
@@ -124,7 +127,7 @@ def build_create_params(args):
         "transcription": args.transcription,
     }
 
-    if args.mode != "audio" and not args.template:
+    if args.mode != "audio":
         if args.webpage_url:
             create_params["webpage_url"] = args.webpage_url
         else:
@@ -134,8 +137,6 @@ def build_create_params(args):
         else:
             create_params["screenshare_port"] = args.screenshare_port or 3001
 
-    if args.template:
-        create_params["ui_template"] = args.template
     if args.reservation_id:
         create_params["reservation_id"] = args.reservation_id
 
@@ -229,9 +230,9 @@ async def main():
             **({"bot_name_requested": result["bot_name_requested"]} if result.get("bot_name_requested") else {}),
         }), flush=True)
 
-    # Start tunnel client if needed (not for public URLs or templates).
+    # Start tunnel client if needed (not for public URLs).
     tunnel_client = None
-    local_page = args.mode != "audio" and not args.template and not args.webpage_url
+    local_page = args.mode != "audio" and not args.webpage_url
     # A public page, but the shared screen comes from this computer: the tunnel is only for the screen.
     local_screen = bool(args.mode == "webpage-av-screenshare" and args.webpage_url
                         and args.screenshare_port and not args.screenshare_url)
