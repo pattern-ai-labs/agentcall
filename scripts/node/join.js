@@ -9,7 +9,7 @@ import { checkCallActive, keepAlive, openSocket, reconnectCall } from './reconne
 import { createInterface } from 'readline';
 import { readFileSync, writeFileSync, unlinkSync, existsSync, realpathSync } from 'fs';
 import { fileURLToPath } from 'url';
-import { defaultStrategy, realtimeConfig } from './stdin-commands.js';
+import { defaultStrategy, normalizePro, realtimeConfig } from './stdin-commands.js';
 
 const STATE_FILE = '.agentcall-state.json';
 
@@ -81,10 +81,11 @@ export function parseArgs(args = process.argv.slice(2)) {
   }
 
   if (!opts.meetURL) {
-    console.error('Usage: join.js <meet-url> [--mode audio] [--voice-strategy realtime|direct|collaborative] [--zoom-join auto|obf|browser] [--zoom-connections zc_...] ...');
+    console.error('Usage: join.js <meet-url> [--mode audio] [--voice-strategy realtime|realtime-pro|direct|collaborative] [--zoom-join auto|obf|browser] [--zoom-connections zc_...] ...');
     process.exit(1);
   }
   if (!opts.voiceStrategy) opts.voiceStrategy = defaultStrategy(opts.voice);
+  normalizePro(opts);
   if (opts.languages && opts.voiceStrategy !== 'realtime') {
     console.error('--languages needs --voice-strategy realtime');
     process.exit(1);

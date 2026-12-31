@@ -26,7 +26,7 @@ webpage modes).
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--voice-strategy realtime` | | The realtime voice speaks for the bot |
+| `--voice-strategy realtime` | | The realtime voice speaks for the bot (`realtime-pro`: see [Realtime-pro](#realtime-pro-beta)) |
 | `--trigger-words` | | Other spellings of the bot's name it should answer to (e.g. `juno,zuno`) |
 | `--context` | | What the bot should know from the start (max 10,000 characters) |
 | `--audience` | `auto` | `one-on-one`: answer everything said. `team`: answer only when addressed by name. `auto`: picks by the number of people in the call and switches as people join or leave |
@@ -36,6 +36,59 @@ webpage modes).
 | `--interruption-loudness` | `55` | How much (0–100 %) of the first half-second of a sound must be loud before it counts as speech and stops the bot. Lower = stops on shorter sounds; higher = ignores more noise (coughs, clicks, "mm"), but short words can be missed. Recommended 30–60 |
 | `--transcript-events` | off | Also print every transcript line to stdout as it happens (see below) |
 | `--voice-events` | off | Also print `voice.state` on every change |
+
+## Realtime-pro (beta)
+
+`--voice-strategy realtime-pro` is a realtime call with the pro voice. Everything in this guide applies: the same events,
+the same three commands, the same way to answer an `agent.request`. It has better meeting context and performance than
+`realtime`, because it remembers the whole meeting. The differences:
+
+| | `realtime` | `realtime-pro` |
+|---|---|---|
+| Best for | most meetings | long meetings where the bot should remember what was said earlier |
+| Voice | six voices (`--voice`) | one fixed voice |
+| Context | up to 10,000 characters | up to 8,000 characters |
+| `--trigger-words`, `--context`, `--audience` | yes | yes |
+| `--voice`, `--languages`, `--search off`, `--interruption-loudness` | yes | **not available** |
+| `agent.message_dropped` (people didn't hear your text) | no | yes |
+
+```bash
+python scripts/python/bridge.py "https://meet.google.com/abc-def-ghi" --name "Juno" \
+  --voice-strategy realtime-pro --trigger-words "juno,zuno" --output meeting-events.jsonl \
+  --context "You are Juno, the assistant of the Atlas team. For anything about our tickets, use ask_agent."
+```
+
+- **An option that isn't available stops the script before the call is created.** The message lists every such option and
+  how to correct it. Correct the command and start it again. Saved defaults count too: don't pass `default_voice` here.
+- **Language:** the bot answers in the language it is spoken to in, and keeps to a language people ask it for. To fix one
+  language, write it into the context: "Answer only in Malayalam."
+- **When people talk over your text:** the bot tries it once more, then drops it. If somebody says "stop", it drops it at
+  once. You then get `agent.message_dropped`:
+
+  ```json
+  {"event": "agent.message_dropped", "request_id": "req-1", "reason": "interrupted",
+   "text": "There are 14 open bugs, 3 of them critical.", "heard": "There are 14 open bugs.",
+   "hint": "People talked over it twice. You decide: critical = raise_hand, then send it again; useful = send_chat; else drop it."}
+  ```
+
+  | `reason` | What happened | What you do |
+  |---|---|---|
+  | `interrupted` | people talked over it twice | **critical:** `raise_hand`, then send it again. **Useful:** `send_chat`. **No longer needed:** drop it |
+  | `failed` | the bot could not say it | the same, without raising the hand |
+  | `stopped` | somebody asked the bot to stop | **don't say it again:** `send_chat` if it matters, else drop it |
+
+  ```json
+  {"command": "raise_hand"}
+  {"command": "inject.natural", "request_id": "req-1", "text": "There are 14 open bugs, 3 of them critical."}
+  ```
+
+  To send an answer again, use the same `request_id`. `heard` holds only whole sentences and can be empty. No event =
+  people heard it.
+- **It speaks only when spoken to, or when you send something.** To greet someone or to announce a result, send
+  `inject.natural`. Don't rely on the bot when it promises to do something later by itself.
+- **Still weak in the beta:** passing a message on to another person (wrong person or language now and then), lines that say
+  the bot's name instead of "you", several bots in one meeting.
+- If the pro voice can't be reached when the call starts, the normal realtime voice takes over; nothing changes for you.
 
 ## What you receive
 

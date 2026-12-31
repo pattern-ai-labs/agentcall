@@ -3,6 +3,17 @@
 Notable changes to the AgentCall `join-meeting` skill. The version is tracked in
 `.claude-plugin/plugin.json`.
 
+## [1.1.38] - 2026-12-31
+
+### Added
+- **`--voice-strategy realtime-pro` (beta)** in all four bridges and `run.sh`: better meeting context and performance than
+  `realtime`. The bot keeps one steady voice and remembers the whole meeting. Events and commands are those of `realtime`,
+  which stays the default; the price is the same.
+  - **New event `agent.message_dropped`:** people talked over your agent's message twice, or asked the bot to stop. The
+    agent decides: raise the hand and send it again, write it in the chat, or drop it.
+  - `--voice`, `--languages`, `--search off` and `--interruption-loudness` are not available there: the script stops before
+    the call and says how to correct them. Context: up to 8,000 characters.
+
 ## [1.1.31] - 2026-12-22
 
 ### Added

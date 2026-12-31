@@ -113,6 +113,7 @@ Tell your agent: *"Join this meeting: https://meet.google.com/abc-def-ghi"*
 |----------|-------------|----------|
 | `direct` | Agent controls TTS directly | Listen-only / note-taking calls, scripted 1-on-1 conversations |
 | `collaborative` | GetSun voice intelligence handles timing | Group meetings, natural conversation flow |
+| `realtime-pro` (beta) | Better meeting context and performance than `realtime`: one steady voice and one memory for the whole meeting | Longer meetings where the bot should remember what was said; up to 8,000 characters of context |
 | `realtime` (default) | The bot's own voice listens and answers by itself; it asks the agent (`agent.request`) for facts, tools and tasks | Meetings with people — fastest, most natural replies, multilingual; up to 10,000 characters of context (facts, tone, what to hand to the agent). Keep the default voice for the best performance |
 
 ## Features
