@@ -78,3 +78,10 @@ test('join.js also starts when the skill is installed as a linked folder', () =>
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('join.js realtime-pro reaches the call', () => {
+  const params = buildCreateParams(parseArgs([MEET, '--voice-strategy', 'realtime-pro', '--trigger-words', 'juno', '--context', 'ctx']));
+  assert.equal(params.voice_strategy, 'realtime');
+  assert.equal(params.transcription, false);
+  assert.deepEqual(params.realtime, { engine: 'pro', trigger_words: ['juno'], audience: 'auto', context: 'ctx' });
+});

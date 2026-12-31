@@ -87,3 +87,11 @@ def test_run_sh_lists_the_documented_options():
     for flag in ("--search", "--languages", "--interruption-loudness", "--barge-in-prevention",
                  "--max-duration", "--alone-timeout", "--silence-timeout"):
         assert flag in p.stdout, flag
+
+
+def test_realtime_pro_reaches_the_call():
+    join = load()
+    args = join.parse_args([MEET, "--voice-strategy", "realtime-pro", "--trigger-words", "juno", "--context", "ctx", "--alone-timeout", "30"])
+    params = join.build_create_params(args)
+    assert params["voice_strategy"] == "realtime" and params["transcription"] is False and params["alone_timeout"] == 30000
+    assert params["realtime"] == {"engine": "pro", "trigger_words": ["juno"], "audience": "auto", "context": "ctx"}

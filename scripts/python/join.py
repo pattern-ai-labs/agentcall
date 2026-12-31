@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from agentcall import AgentCallClient
+from realtime_pro import pro_config, pro_error
 from reconnect import check_call_active, handshake_status, log_retry, retry_delay
 from tunnel import TunnelClient, _ws_is_open
 
@@ -56,8 +57,8 @@ def parse_args(argv=None):
     parser.add_argument("--mode", default="audio",
                         choices=["audio", "webpage-audio", "webpage-av", "webpage-av-screenshare"])
     parser.add_argument("--voice-strategy", default=None,
-                        choices=["collaborative", "direct", "realtime"],
-                        help="realtime (default); direct for listen-only / note-taking calls")
+                        choices=["collaborative", "direct", "realtime", "realtime-pro"],
+                        help="realtime (default); realtime-pro (beta): the pro voice; direct for listen-only / note-taking calls")
     parser.add_argument("--bot-name", default="Agent")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--screenshare-port", type=int, default=0, help="Local port of the shared screen (default 3001)")
@@ -99,6 +100,12 @@ def parse_args(argv=None):
     if args.voice_strategy is None:
         # Without --voice-strategy, a direct TTS voice such as af_heart keeps direct.
         args.voice_strategy = "direct" if args.voice and args.voice not in REALTIME_VOICES else "realtime"
+    args.pro = args.voice_strategy == "realtime-pro"  # a realtime call with the pro voice
+    if args.pro:
+        if pro_error(args):
+            parser.error(pro_error(args))
+        args.voice_strategy = "realtime"
+        return args
     if args.languages and args.voice_strategy != "realtime":
         parser.error("--languages needs --voice-strategy realtime")
     if args.interruption_loudness is not None:
@@ -161,6 +168,9 @@ def build_create_params(args):
             "voice": args.voice or "voice.heart",
             "context": args.context,
         }
+    elif args.pro:
+        create_params["transcription"] = False
+        create_params["realtime"] = pro_config(args)
     elif args.voice_strategy == "realtime":
         # The realtime voice hears and transcribes the meeting itself.
         create_params["transcription"] = False

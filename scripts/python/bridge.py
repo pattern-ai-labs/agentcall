@@ -57,7 +57,8 @@ PROTOCOL (one JSON object per line, newline-delimited):
   Extra stdout events: voice.text, call.degraded, call.recovered, and
   voice.state with --voice-events.
 
-  Realtime voice strategy (--voice-strategy realtime): a realtime voice model
+  Realtime voice strategy (--voice-strategy realtime; realtime-pro = the same with
+  the pro voice, fewer options): a realtime voice model
   in the cloud is the bot's voice; it hears the meeting, answers simple things
   itself and asks you only when it needs you:
     {"event": "agent.request", "request_id": "req-1", "question": "...",
@@ -66,7 +67,8 @@ PROTOCOL (one JSON object per line, newline-delimited):
   inject.natural and the request_id (several per request are fine: a status
   update with "final": false, then the answer; "silent": true = a fact the bot
   keeps until asked). Also: agent.leave_request (the bot said goodbye: send
-  leave if you agree). Realtime voice commands: only inject.natural,
+  leave if you agree) and, in realtime-pro, agent.message_dropped (people didn't
+  hear one of your texts; "reason" and "hint" say what to do). Realtime voice commands: only inject.natural,
   voice.context_update, tasks.set — tts.speak, inject.verbatim, trigger.speak
   and voice.contribute are refused with command.error. Live transcript lines
   (user.message, voice.text) go to the --output file as they arrive, and to
@@ -1370,6 +1372,10 @@ async def run_bridge(meet_url: str, bot_name: str, voice: str, vad_timeout: floa
                         "hint": "The bot said goodbye. Send {\"command\": \"leave\"} if the meeting is done for you.",
                     })
 
+                elif event_type == "agent.message_dropped" and realtime is not None:
+                    from realtime_pro import dropped_event
+                    emit(dropped_event(event))
+
                 elif event_type in ("call.degraded", "call.recovered"):
                     out = {"event": event_type, "reason": event.get("reason", "")}
                     if event_type == "call.degraded" and collaborative:
@@ -1509,15 +1515,16 @@ Protocol:
         help="Voice. Direct: TTS voice ID (default: af_heart). Collaborative: "
              "voice.heart (default), voice.bella, voice.echo, voice.eric. Realtime: a realtime "
              "female.breezy (default), female.firm, female.bright, male.upbeat, male.firm, male.calm.")
-    parser.add_argument("--voice-strategy", default=None, choices=["direct", "collaborative", "realtime"],
+    parser.add_argument("--voice-strategy", default=None, choices=["direct", "collaborative", "realtime", "realtime-pro"],
         help="realtime (default): a realtime voice answers on its own and asks the agent (agent.request) "
-             "when needed. direct: the agent speaks with tts.speak (use it for listen-only / note-taking "
+             "when needed. realtime-pro (beta): the same with the pro voice, which remembers the whole meeting. "
+             "direct: the agent speaks with tts.speak (use it for listen-only / note-taking "
              "calls). collaborative: voice intelligence speaks; the agent uses inject.* / trigger.speak / "
              "voice.context_update. Without this option a direct TTS --voice (e.g. af_heart) keeps direct.")
     parser.add_argument("--trigger-words", default="",
         help="Collaborative / realtime: comma-separated names the bot answers to besides --name (e.g. \"juno,zuno\").")
     parser.add_argument("--context", default="",
-        help="Collaborative / realtime: initial context for voice intelligence (collaborative: max 4000 characters; realtime: max 10,000).")
+        help="Collaborative / realtime: initial context for voice intelligence (collaborative: max 4000 characters; realtime: max 10,000; realtime-pro: max 8,000).")
     parser.add_argument("--audience", default="auto", choices=["auto", "one-on-one", "team"],
         help="Realtime: one-on-one answers everything said, team answers only when addressed; "
              "auto (default) picks by the number of people in the call.")
@@ -1578,6 +1585,12 @@ Protocol:
 
     collaborative = None
     realtime = None
+    pro = args.voice_strategy == "realtime-pro"  # a realtime call with the pro voice
+    if pro:
+        from realtime_pro import pro_config, pro_error
+        if pro_error(args):
+            parser.error(pro_error(args))
+        args.voice_strategy = "realtime"
     if args.languages and args.voice_strategy != "realtime":
         parser.error("--languages needs --voice-strategy realtime")
     if args.interruption_loudness is not None:
@@ -1585,7 +1598,10 @@ Protocol:
             parser.error("--interruption-loudness needs --voice-strategy realtime")
         if not 0 <= args.interruption_loudness <= 100:
             parser.error("--interruption-loudness must be 0-100")
-    if args.voice_strategy == "realtime":
+    if pro:
+        voice = ""
+        realtime = pro_config(args)
+    elif args.voice_strategy == "realtime":
         voice = args.voice or REALTIME_DEFAULT_VOICE
         if voice not in REALTIME_VOICES:
             parser.error(f"--voice {voice} is not a realtime voice; use one of: {', '.join(REALTIME_VOICES)}")

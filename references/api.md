@@ -454,6 +454,19 @@ Use only these voice commands in realtime. The bridges refuse `tts.speak`, `inje
 Each command gets `command.ack` or `command.error` with a `reason`. Full guide:
 [Realtime Mode Guide](guides/realtime-mode.md).
 
+#### Realtime-pro (beta)
+
+`"voice_strategy": "realtime"` with `"realtime": {"engine": "pro", "trigger_words": [...], "context": "...",
+"audience": "auto|one-on-one|team"}`: the same events and commands with the pro voice. `voice`, `languages`,
+`search: false`, `vad_confirm_ms` and `vad_min_loud_frames` are not available (400, the message names each one and how to
+correct it). `context` is at most 8,000 characters; facts sent with `silent: true` share the voice's memory with it (no
+room left → `command.error` reason `context_too_long`, nothing changed).
+
+One event more: **`agent.message_dropped`** with `text` (yours), `reason`, `heard` (whole sentences people heard, in the
+bot's words, may be empty) and `request_id` (if there was one). An interrupted text is tried once more before that.
+`reason`: `stopped` (somebody asked to stop: don't say it again), `interrupted` (talked over twice) or `failed` (the bot
+could not say it). The agent decides: `meeting.raise_hand` and send it again if critical, chat, or drop it. There is no event when people heard it.
+
 ### TTS (direct mode only)
 
 In collaborative and realtime the bot has its own voice: use `inject.natural` there.

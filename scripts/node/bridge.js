@@ -39,7 +39,8 @@
  * only when needed: {"event": "agent.request", "request_id", "question",
  * "transcript": [lines since the previous request]}. Answer with inject.natural +
  * request_id (several per request: "final": false for status updates; "silent":
- * true for facts kept until asked). Also agent.leave_request. Realtime voice
+ * true for facts kept until asked). Also agent.leave_request; in
+ * realtime-pro agent.message_dropped (people didn't hear one of your texts). Realtime voice
  * commands: only inject.natural, voice.context_update, tasks.set; tts.speak, inject.verbatim,
  * trigger.speak and voice.contribute are refused with command.error. Live transcript lines go to the
  * --output file, and to stdout with --transcript-events.
@@ -61,7 +62,7 @@ import {
   chatFailed, SENT_CHATS_MAX,
   lineTime, stdinCommandName, VOICE_COMMANDS, DEGRADED_HINT,
   voiceCommandPayload, backendReply, collaborativeConfig,
-  REALTIME_COMMANDS, REALTIME_DEGRADED_HINT, LEAVE_REQUEST_HINT, realtimeConfig,
+  REALTIME_COMMANDS, REALTIME_DEGRADED_HINT, LEAVE_REQUEST_HINT, realtimeConfig, normalizePro, droppedEvent,
   REALTIME_REFUSED, REALTIME_REFUSED_MSG,
   defaultStrategy, zoomOptions, botReadyEvent, callEndedEvent,
 } from './stdin-commands.js';
@@ -166,6 +167,8 @@ function parseArgs() {
       + '                 [--audience auto|one-on-one|team] [--search on|off] [--languages "Malayalam,English"]\n'
       + '                 [--interruption-loudness 55]\n'
       + '                 [--transcript-events] [--voice-events]\n'
+      + '  Realtime-pro:  --voice-strategy realtime-pro (beta: the pro voice; no --voice, --languages,\n'
+      + '                 --search off, --interruption-loudness)\n'
       + '  Reserved bot:  --reservation-id res_... (booked with reserve.js, mode audio; fast join)\n'
       + '  Zoom:          --zoom-join auto|obf|browser [--zoom-connections zc_...,zc_...] (see zoom.js)\n'
       + '  Default strategy: realtime (direct for listen-only / note-taking; a direct --voice keeps direct)');
@@ -175,13 +178,14 @@ function parseArgs() {
     opts.voiceStrategy = defaultStrategy(opts.voice);
     if (opts.voiceStrategy === 'direct') console.error(`--voice ${opts.voice} is a direct voice: using --voice-strategy direct`);
   }
+  normalizePro(opts);
   if (!['auto', 'obf', 'browser'].includes(opts.zoomJoin)) {
     console.error('--zoom-join must be auto, obf or browser');
     process.exit(1);
   }
   opts.zoom = zoomOptions(opts.zoomJoin, opts.zoomConnections);
   if (!['direct', 'collaborative', 'realtime'].includes(opts.voiceStrategy)) {
-    console.error('--voice-strategy must be direct, collaborative or realtime');
+    console.error('--voice-strategy must be direct, collaborative, realtime or realtime-pro');
     process.exit(1);
   }
   if (!['on', 'off'].includes(opts.bargeInPrevention)) {
@@ -943,6 +947,8 @@ async function main() {
       } else if (eventType === 'agent.leave_request' && opts.realtime) {
         emit({ event: 'agent.leave_request', request_id: event.request_id || '', reason: event.reason || '',
           hint: LEAVE_REQUEST_HINT });
+      } else if (eventType === 'agent.message_dropped' && opts.realtime) {
+        emit(droppedEvent(event));
       } else if (eventType === 'call.degraded' || eventType === 'call.recovered') {
         const out = { event: eventType, reason: event.reason || '' };
         if (eventType === 'call.degraded' && opts.collaborative) out.hint = DEGRADED_HINT;

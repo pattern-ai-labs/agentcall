@@ -138,6 +138,40 @@ export const REALTIME_DEGRADED_HINT = "The bot's voice is unavailable; it will n
   + 'send_chat and wait for call.recovered, or leave and rejoin with --voice-strategy direct.';
 export const LEAVE_REQUEST_HINT = 'The bot said goodbye. Send {"command": "leave"} if the meeting is done for you.';
 
+// --voice-strategy realtime-pro: a realtime call with the pro voice (same events and commands).
+// Turns it into realtime for the rest of the script and sets opts.pro (Python: realtime_pro.py).
+export function normalizePro(opts) {
+  if (opts.voiceStrategy !== 'realtime-pro') return;
+  opts.voiceStrategy = 'realtime';
+  opts.pro = true;
+}
+
+const DROPPED_HINTS = {
+  stopped: "Somebody asked the bot to stop. Don't say it again: send_chat if it matters, else drop it.",
+  interrupted: 'People talked over it twice. You decide: critical = raise_hand, then send it again; useful = send_chat; else drop it.',
+  failed: 'The bot could not say it. You decide: critical = send it again; useful = send_chat; else drop it.',
+};
+
+// agent.message_dropped for the agent: a text people didn't hear, with what to do about it.
+export function droppedEvent(event) {
+  const out = { event: 'agent.message_dropped', reason: event.reason || '', text: event.text || '', heard: event.heard || '' };
+  if (event.request_id) out.request_id = event.request_id;
+  out.hint = DROPPED_HINTS[out.reason] || DROPPED_HINTS.interrupted;
+  return out;
+}
+
+// Every option that realtime-pro doesn't have, with the way to correct it; '' if all is fine.
+function proError(opts) {
+  const bad = [];
+  if (opts.voice) bad.push('--voice: it has one fixed voice, remove the option');
+  if (opts.languages) bad.push('--languages: remove it and name the language in --context, for example "Answer only in Malayalam."');
+  if (opts.search === 'off') bad.push('--search off: it decides itself when to look something up, remove the option');
+  if (opts.interruptionLoudness !== undefined) bad.push('--interruption-loudness: remove the option');
+  if (!bad.length) return '';
+  return 'not available with --voice-strategy realtime-pro:\n  - ' + bad.join('\n  - ')
+    + '\nTo use these options, choose --voice-strategy realtime.';
+}
+
 // Parse the realtime launch flags into the call's `realtime` config, or null
 // when the strategy is not realtime. Returns { realtime, voice, error }.
 export function realtimeConfig(opts) {
@@ -146,8 +180,11 @@ export function realtimeConfig(opts) {
     if (opts.interruptionLoudness !== undefined) return { realtime: null, voice: opts.voice, error: '--interruption-loudness needs --voice-strategy realtime' };
     return { realtime: null, voice: opts.voice, error: '' };
   }
-  const voice = opts.voice || REALTIME_DEFAULT_VOICE;
-  if (!REALTIME_VOICES.includes(voice)) {
+  const voice = opts.pro ? '' : opts.voice || REALTIME_DEFAULT_VOICE;
+  if (opts.pro) {
+    const error = proError(opts);
+    if (error) return { realtime: null, voice, error };
+  } else if (!REALTIME_VOICES.includes(voice)) {
     return { realtime: null, voice, error: `--voice ${voice} is not a realtime voice; use one of: ${REALTIME_VOICES.join(', ')}` };
   }
   const audience = opts.audience || 'auto';
@@ -157,6 +194,11 @@ export function realtimeConfig(opts) {
   const search = opts.search || 'on';
   if (!['on', 'off'].includes(search)) {
     return { realtime: null, voice, error: '--search must be on or off' };
+  }
+  if (opts.pro) {
+    const pro = { engine: 'pro', trigger_words: (opts.triggerWords || '').split(',').map(w => w.trim()).filter(Boolean), audience };
+    if (opts.context) pro.context = opts.context;
+    return { realtime: pro, voice, error: '' };
   }
   const realtime = {
     voice,

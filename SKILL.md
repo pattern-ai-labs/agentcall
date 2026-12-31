@@ -6,7 +6,7 @@ description: >
   voice intelligence (barge-in, interruptions), text-to-speech mode, and
   webpage modes for custom UI. Use when asked to join a call, attend a meeting,
   or participate in a video conference.
-argument-hint: <meet-url> [--mode audio|webpage-av] [--voice-strategy collaborative|direct|realtime] [--port PORT]
+argument-hint: <meet-url> [--mode audio|webpage-av] [--voice-strategy collaborative|direct|realtime|realtime-pro] [--port PORT]
 license: MIT
 ---
 
@@ -151,17 +151,17 @@ python scripts/python/bridge.py "<meet-url>" --name "Juno" --voice-strategy real
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--mode` | `audio` | `audio` (voice only, simplest), `webpage-audio` (audio from webpage), `webpage-av` (visual avatar), `webpage-av-screenshare` (avatar + screenshare). See Modes Explained below. |
-| `--voice-strategy` | `realtime` | `realtime`, `direct` (listen-only / note-taking, or you speak with `tts.speak`), `collaborative` (see Voice Strategies Explained). Without this option a direct TTS `--voice` such as `af_heart` keeps `direct` |
+| `--voice-strategy` | `realtime` | `realtime`, `realtime-pro` (beta, the pro voice; only when the user asks for it), `direct` (listen-only / note-taking, or you speak with `tts.speak`), `collaborative` (see Voice Strategies Explained). Without this option a direct TTS `--voice` such as `af_heart` keeps `direct` |
 | `--bot-name` | `Agent` | Display name in the meeting participant list |
 | `--port` | `3000` | Local port for webpage modes (your UI server) |
 | `--screenshare-port` | `3001` | Local port for screenshare content |
 | `--transcription` | on | Real-time `transcript.final` and `transcript.partial` events. Required for most workflows. Disable with `--no-transcription` to save STT billing if you only need lifecycle events. |
 | `--trigger-words` | | Comma-separated aliases for collaborative and realtime mode: `june,juno,hey june` |
-| `--context` | | Initial context for voice intelligence (collaborative: max 4000 chars; realtime: max 10,000 characters) |
-| `--voice` | | Realtime voice: `female.breezy` (default — use it for the best performance), `female.firm`, `female.bright`, `male.upbeat`, `male.firm`, `male.calm` |
+| `--context` | | Initial context for voice intelligence (collaborative: max 4000 chars; realtime: max 10,000 characters; realtime-pro: max 8,000) |
+| `--voice` | | Not in realtime-pro. Realtime voice: `female.breezy` (default — use it for the best performance), `female.firm`, `female.bright`, `male.upbeat`, `male.firm`, `male.calm` |
 | `--audience` | `auto` | Realtime: `one-on-one` (answer everything), `team` (answer when addressed), `auto` (by number of people) |
-| `--languages` | any | Realtime: the only languages the bot may speak, first = default (`"Malayalam,English"`). Set it whenever you know the meeting's languages |
-| `--interruption-loudness` | `55` | Realtime: % (0–100) of the first half-second of a sound that must be loud before it stops the bot. Higher = more noise ignored, but short words can be missed. Recommended 30–60 |
+| `--languages` | any | Realtime, not realtime-pro: the only languages the bot may speak, first = default (`"Malayalam,English"`). Set it whenever you know the meeting's languages |
+| `--interruption-loudness` | `55` | Realtime, not realtime-pro: % (0–100) of the first half-second of a sound that must be loud before it stops the bot. Higher = more noise ignored, but short words can be missed. Recommended 30–60 |
 | `--webpage-url` | | Public URL for webpage modes (no tunnel needed) |
 | `--screenshare-url` | | Public URL for screenshare content (no tunnel needed) |
 | `--max-duration` | plan limit | Max call duration in minutes. Cannot exceed your plan's limit. Check https://agentcall.dev for current limits. |
@@ -419,6 +419,28 @@ hand to you: name its tool **`ask_agent`** ("for X, use ask_agent"); such reques
 other tasks.
 
 See [Realtime Mode Guide](references/guides/realtime-mode.md) for all events, commands and flags.
+
+### realtime-pro (beta: realtime with the pro voice)
+Use it **when the user asks for realtime-pro** (or for "the pro voice"); otherwise stay with `realtime`. The bot keeps one
+memory for the whole meeting and one steady voice. **You work as in realtime:** the same `agent.request` and
+`agent.leave_request`, the same three commands, Pattern 6 and the CALL_LOOP realtime steps. One event more:
+**`agent.message_dropped`** = people didn't hear a text you sent. The CALL_LOOP filter lets it through.
+
+```bash
+python scripts/python/bridge.py "<meet-url>" --name "Juno" --voice-strategy realtime-pro \
+  --trigger-words "juno,zuno" --output meeting-events.jsonl \
+  --context "You are Juno, the Atlas team's assistant. ... For anything about our tickets, use ask_agent."
+```
+
+- **Don't pass** `--voice` (also not the saved `default_voice`), `--languages`, `--search off` or `--interruption-loudness`:
+  they are not available. The script then stops before the call and lists each one with its correction. Correct the
+  command and start it again.
+- Context: up to 8,000 characters. To fix the language, write it there: "Answer only in Malayalam."
+- **On `agent.message_dropped`** you decide: **critical** → `raise_hand`, then send it again; **useful** → `send_chat`;
+  **no longer needed** → drop it. If `reason` is `stopped` (somebody said stop), don't say it again: chat or drop.
+- The bot tries an interrupted text once more by itself. Don't repeat it unless you get `agent.message_dropped`.
+- With the avatar use `bridge-visual.py` and the same options.
+- Details and known limits: [Realtime Mode Guide](references/guides/realtime-mode.md#realtime-pro-beta).
 
 ### collaborative (group meetings)
 Uses GetSun as a **speech intelligence layer** — it handles real-time voice timing
@@ -1152,7 +1174,7 @@ In collaborative mode:
 - Everything else (chat, mic, screenshot, screenshare, webpage, `set_state`, `tasks.set`, leave) works as in direct.
 - In direct mode the voice commands are rejected with "needs --voice-strategy collaborative or realtime".
 
-**Realtime voice strategy** (all four bridges; the default since 1.1.26 — `--voice-strategy realtime`). The bot's own
+**Realtime voice strategy** (all four bridges; the default since 1.1.26 — `--voice-strategy realtime`; `realtime-pro` = the same with the pro voice). The bot's own
 voice answers by itself and asks you with `agent.request` when it needs you; flags
 `--trigger-words`, `--context`, `--audience auto|one-on-one|team`, `--voice`, `--search on|off`,
 `--languages`, `--interruption-loudness`, `--transcript-events`, `--voice-events`. Details: [Realtime Mode Guide](references/guides/realtime-mode.md).
@@ -1686,7 +1708,7 @@ BRIDGE_PID=$!
 
 # Stream events (use your framework's streaming primitive on this command)
 tail -f "$EVENTS" | grep --line-buffered -E \
-  '"event": ?"(user\.message|greeting\.prompt|agent\.(request|leave_request)|call\.(created|ended|bot_ready|bot_waiting_room|degraded|recovered|credits_low|max_duration_warning|reservation|zoom_rejoining|zoom_rejoined)|participant\.(joined|left)|chat\.(received|failed)|command\.(ack|error)|meeting\.mic\.result|voice\.text|tts\.(done|error|interrupted)|screenshare\.(started|stopped|error)|webpage\.(opened|closed|error)|error)"'
+  '"event": ?"(user\.message|greeting\.prompt|agent\.(request|leave_request|message_dropped)|call\.(created|ended|bot_ready|bot_waiting_room|degraded|recovered|credits_low|max_duration_warning|reservation|zoom_rejoining|zoom_rejoined)|participant\.(joined|left)|chat\.(received|failed)|command\.(ack|error)|meeting\.mic\.result|voice\.text|tts\.(done|error|interrupted)|screenshare\.(started|stopped|error)|webpage\.(opened|closed|error)|error)"'
 
 # Send a command (just append to the commands file)
 echo '{"type": "meeting.mic", "action": "on", "request_id": "unmute-1"}' >> "$COMMANDS"
@@ -1735,7 +1757,7 @@ one event notification.
 - **WSL**: all commands above work as-is.
 - **PowerShell:** replace `tail -f` with `Get-Content -Wait`:
   ```powershell
-  Get-Content -Wait "$PWD\meeting-events.jsonl" | Select-String -Pattern '"event":\s*"(user\.message|greeting\.prompt|agent\.(request|leave_request)|call\.ended|...)"'
+  Get-Content -Wait "$PWD\meeting-events.jsonl" | Select-String -Pattern '"event":\s*"(user\.message|greeting\.prompt|agent\.(request|leave_request|message_dropped)|call\.ended|...)"'
   ```
 - **Native cmd (no alternatives installed):** fall back to Method 3 (polling).
 
@@ -1756,6 +1778,8 @@ ALGORITHM (event-driven — no polling, no sleep):
                               it is on it. Handle it as in "Realtime requests" below, then reply with
                               inject.natural + the same request_id
       - agent.leave_request → (realtime) the bot said goodbye; send leave if the meeting is done for you
+      - agent.message_dropped → (realtime-pro) people didn't hear your text. You decide: critical = raise_hand + send
+                              it again; useful = send_chat; else drop it. reason stopped: chat or drop only
       - greeting.prompt     → greet the new participant
       - chat.received       → process as text input
       - tts.done            → previous TTS finished; OK to send next if queued
